@@ -3,6 +3,7 @@
 pub mod ga4;
 pub mod meta;
 pub mod posthog;
+pub mod pycustomerhub;
 pub mod sgtm;
 pub mod webhook;
 
@@ -82,6 +83,20 @@ pub fn build(
                 settings, event, consent,
             )))
         }
+        DestinationType::Pycustomerhub => {
+            let settings = dest.pycustomerhub.as_ref().ok_or_else(|| {
+                format!(
+                    "destination '{}': missing pycustomerhub settings",
+                    dest.name
+                )
+            })?;
+            Ok(OutboundPlan::Http(pycustomerhub::track(
+                settings,
+                event,
+                consent,
+                dest.forwards_ip(),
+            )))
+        }
         DestinationType::Log => Ok(OutboundPlan::Log {
             detail: format!(
                 "event '{}' ({}) routed to log destination '{}'",
@@ -143,6 +158,7 @@ mod tests {
             meta: None,
             sgtm: None,
             webhook: None,
+            pycustomerhub: None,
         };
         let plan = build(&dest, &event(), &any_consent()).unwrap();
         match plan {
@@ -174,6 +190,7 @@ mod tests {
             meta: None,
             sgtm: None,
             webhook: None,
+            pycustomerhub: None,
         };
         let OutboundPlan::Http(req) = build(&dest, &e, &any_consent()).unwrap() else {
             panic!("expected http");
@@ -199,6 +216,7 @@ mod tests {
                 url: "https://hooks.example.com/ingest".into(),
                 headers: [("X-Token".to_string(), "t".to_string())].into(),
             }),
+            pycustomerhub: None,
         };
         let OutboundPlan::Http(req) = build(&dest, &event(), &any_consent()).unwrap() else {
             panic!("expected http");
@@ -225,6 +243,7 @@ mod tests {
             meta: None,
             sgtm: None,
             webhook: None,
+            pycustomerhub: None,
         };
         let plan = build(&dest, &event(), &any_consent()).unwrap();
         assert!(matches!(plan, OutboundPlan::Log { .. }));

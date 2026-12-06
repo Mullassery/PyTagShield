@@ -278,6 +278,14 @@ pub fn process_and_enqueue(
         }
     }
 
+    // No route matched: the event went nowhere. Say so instead of
+    // "accepted", so a caller can tell a routing gap from a delivery.
+    // (Consent-denied events keep "accepted": that is a policy decision,
+    // reported per destination in `skipped`.)
+    if outcome.matched_routes.is_empty() && outcome.destinations.is_empty() {
+        outcome.status = "unrouted";
+    }
+
     Ok(outcome)
 }
 
@@ -521,7 +529,7 @@ routes:
             EventContext::default(),
         )
         .unwrap();
-        assert_eq!(outcome.status, "accepted");
+        assert_eq!(outcome.status, "unrouted");
         assert!(outcome.destinations.is_empty());
         assert!(outcome.matched_routes.is_empty());
         assert_eq!(metrics.events_unrouted.load(Ordering::Relaxed), 1);

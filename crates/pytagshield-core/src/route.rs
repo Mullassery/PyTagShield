@@ -221,6 +221,7 @@ mod tests {
                 meta: None,
                 sgtm: None,
                 webhook: None,
+                pycustomerhub: None,
             },
             DestinationConfig {
                 name: "ads".into(),
@@ -234,6 +235,7 @@ mod tests {
                 meta: None,
                 sgtm: None,
                 webhook: None,
+                pycustomerhub: None,
             },
             DestinationConfig {
                 name: "disabled".into(),
@@ -247,6 +249,7 @@ mod tests {
                 meta: None,
                 sgtm: None,
                 webhook: None,
+                pycustomerhub: None,
             },
         ]
     }

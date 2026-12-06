@@ -16,12 +16,18 @@ pub struct EventContext {
     pub ip: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
+    /// Caller's `x-correlation-id`, carried to every destination so one
+    /// interaction can be traced across PyTagManager, PyTagShield and the CDP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
 }
 
 /// The normalized internal representation of an event.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
-    /// Server-generated identifier (UUIDv4).
+    /// Event identifier: the caller's `event_id` (or PostHog-style `uuid`)
+    /// when supplied, so retries and downstream hops deduplicate on one id;
+    /// otherwise a server-generated UUIDv4.
     pub id: String,
     /// Event name as supplied by the client.
     pub name: String,
@@ -199,6 +205,22 @@ impl Event {
             }
         };
 
+        // `event_id` is canonical; PostHog's `uuid` is accepted as an alias.
+        let caller_id = match obj.get("event_id").or_else(|| obj.get("uuid")) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(raw)) => match uuid::Uuid::parse_str(raw.trim()) {
+                Ok(id) => Some(id.hyphenated().to_string()),
+                Err(_) => {
+                    errors.push("'event_id' must be a UUID".into());
+                    None
+                }
+            },
+            Some(_) => {
+                errors.push("'event_id' must be a string".into());
+                None
+            }
+        };
+
         if !errors.is_empty() {
             return Err(ValidationError::new(errors));
         }
@@ -212,7 +234,7 @@ impl Event {
         let timestamp_millis = timestamp_millis.unwrap_or_else(|| now.timestamp_millis());
 
         Ok(Event {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: caller_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             name,
             distinct_id,
             timestamp_millis,
@@ -299,6 +321,7 @@ mod tests {
         let e = ok(r#"{"event":"page_view","distinct_id":"u1","properties":{"url":"/a"}}"#);
         assert_eq!(e.name, "page_view");
         assert_eq!(e.distinct_id, "u1");
+        assert!(uuid::Uuid::parse_str(&e.id).is_ok());
         assert_eq!(e.timestamp_millis, now().timestamp_millis());
         assert!(!e.id.is_empty());
     }
@@ -391,5 +414,22 @@ mod tests {
     fn timestamp_normalizes_seconds_to_millis() {
         assert_eq!(normalize_epoch(1_768_488_000), 1_768_488_000_000);
         assert_eq!(normalize_epoch(1_768_488_000_000), 1_768_488_000_000);
+    }
+
+    #[test]
+    fn caller_event_id_is_kept_for_cross_hop_dedup() {
+        let e = ok(
+            r#"{"event":"e","distinct_id":"u","event_id":"5B0D4C0E-1111-4222-8333-944455556666"}"#,
+        );
+        assert_eq!(e.id, "5b0d4c0e-1111-4222-8333-944455556666");
+        let e =
+            ok(r#"{"event":"e","distinct_id":"u","uuid":"5b0d4c0e-1111-4222-8333-944455556666"}"#);
+        assert_eq!(e.id, "5b0d4c0e-1111-4222-8333-944455556666");
+        assert!(
+            err(r#"{"event":"e","distinct_id":"u","event_id":"evt-1"}"#).errors[0].contains("UUID")
+        );
+        assert!(
+            err(r#"{"event":"e","distinct_id":"u","event_id":7}"#).errors[0].contains("string")
+        );
     }
 }

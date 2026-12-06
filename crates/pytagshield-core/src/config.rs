@@ -359,6 +359,8 @@ pub enum DestinationType {
     Meta,
     Sgtm,
     Webhook,
+    /// PyCustomerHub's Segment-compatible `/v1/track` HTTP source.
+    Pycustomerhub,
     Log,
 }
 
@@ -379,6 +381,36 @@ fn default_posthog_host() -> String {
 #[serde(deny_unknown_fields)]
 pub struct WebhookSettings {
     pub url: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+}
+
+/// Which PyCustomerHub identity field carries the event's `distinct_id`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PchIdentityField {
+    /// `anonymousId`. Right for pseudonymized ids (the default minimization).
+    #[default]
+    AnonymousId,
+    /// `userId`. Only when `distinct_id` is a stable, un-pseudonymized
+    /// customer id that PyCustomerHub should stitch to known profiles.
+    UserId,
+}
+
+/// PyCustomerHub HTTP tracking source settings.
+///
+/// Sends a Segment-shaped `track` call to `{url}/v1/track`, authenticated
+/// with the PyCustomerHub write key (HTTP Basic, key as the username).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PyCustomerHubSettings {
+    /// PyCustomerHub API base URL, e.g. `https://cdp.example.com`.
+    pub url: String,
+    /// Write key mapped to a tenant by `PCH_HTTP_WRITE_KEYS`. A credential:
+    /// prefer environment substitution.
+    pub write_key: String,
+    #[serde(default)]
+    pub identity_field: PchIdentityField,
     #[serde(default)]
     pub headers: HashMap<String, String>,
 }
@@ -490,6 +522,8 @@ pub struct DestinationConfig {
     pub sgtm: Option<SgtmSettings>,
     #[serde(default)]
     pub webhook: Option<WebhookSettings>,
+    #[serde(default)]
+    pub pycustomerhub: Option<PyCustomerHubSettings>,
 }
 
 impl DestinationConfig {
@@ -515,6 +549,7 @@ impl DestinationConfig {
             ("meta", self.meta.is_some()),
             ("sgtm", self.sgtm.is_some()),
             ("webhook", self.webhook.is_some()),
+            ("pycustomerhub", self.pycustomerhub.is_some()),
         ];
         present
             .into_iter()
@@ -835,6 +870,32 @@ impl Config {
                     if let Some(extra) = d.unexpected_block(&["webhook"]) {
                         return err(format!(
                             "destination '{}': '{extra}' block is not allowed for type 'webhook'",
+                            d.name
+                        ));
+                    }
+                }
+                DestinationType::Pycustomerhub => {
+                    let Some(pch) = &d.pycustomerhub else {
+                        return err(format!(
+                            "destination '{}': type 'pycustomerhub' requires a 'pycustomerhub' block",
+                            d.name
+                        ));
+                    };
+                    if !(pch.url.starts_with("http://") || pch.url.starts_with("https://")) {
+                        return err(format!(
+                            "destination '{}': pycustomerhub.url must start with http:// or https://",
+                            d.name
+                        ));
+                    }
+                    if pch.write_key.trim().is_empty() {
+                        return err(format!(
+                            "destination '{}': pycustomerhub.write_key must not be empty",
+                            d.name
+                        ));
+                    }
+                    if let Some(extra) = d.unexpected_block(&["pycustomerhub"]) {
+                        return err(format!(
+                            "destination '{}': '{extra}' block is not allowed for type 'pycustomerhub'",
                             d.name
                         ));
                     }

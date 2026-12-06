@@ -205,7 +205,11 @@ impl PyPipeline {
         user_agent: Option<String>,
     ) -> PyResult<PyObject> {
         let raw = py_to_value(&payload)?;
-        let context = EventContext { ip, user_agent };
+        let context = EventContext {
+            ip,
+            user_agent,
+            ..EventContext::default()
+        };
         match self.inner.process(&raw, context) {
             Ok(processed) => {
                 let v = serde_json::to_value(&processed)

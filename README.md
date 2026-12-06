@@ -59,7 +59,7 @@ pip install pytagshield
 uv add pytagshield
 ```
 
-Current release: **0.3.0**. Requires CPython 3.10+. The published wheel is
+Current release: **0.4.0**. Requires CPython 3.10+. The published wheel is
 cp310-abi3 (macOS arm64 today); other platforms install from source with
 Rust 1.75+ (see [Development](#development)).
 
@@ -143,7 +143,7 @@ flowchart LR
     M --> R[Route<br/>rules + purpose gates]
     R --> Q[Bounded queues]
     Q --> D[Deliver<br/>retry · backoff · logs]
-    D --> Dest[PostHog · GA4 · Meta · sGTM · webhook]
+    D --> Dest[PostHog · GA4 · Meta · sGTM · webhook · PyCustomerHub]
 ```
 
 Every stage reports what it did: consent source, matched routes, skipped
@@ -163,7 +163,7 @@ ignored. The main sections are:
 | `minimization` | Pseudonymization salt, drop/allowlist, property/depth/string caps, IP forwarding |
 | `transforms` | Ordered `rename` / `drop` / `set` / `map` rules with optional match clauses |
 | `attribution` | Preserve click IDs (`gclid`, `fbclid`, `msclkid`, `ttclid`, …) into canonical keys |
-| `destinations` | PostHog, GA4, Meta Conversions API, server-side GTM, webhook or log |
+| `destinations` | PostHog, GA4, Meta Conversions API, server-side GTM, webhook, PyCustomerHub or log |
 | `routes` | Event-name wildcards and property matching; maps events to destinations |
 | `delivery` | Queue capacity, timeout, attempts, backoff and log capacity |
 
@@ -185,10 +185,52 @@ to events, never to CRM records; see
 | `meta` | Meta Conversions API `/{pixel_id}/events` |
 | `sgtm` | Server-side GTM-style `/g/collect` endpoint |
 | `webhook` | JSON delivery to your own endpoint with custom headers |
+| `pycustomerhub` | Segment-shaped `track` call to PyCustomerHub's `/v1/track` (write-key auth) |
 | `log` | Local, side-effect-free routing diagnostics |
 
 Credentials are configuration values, not command-line arguments. Keep them in a
 secret manager or environment-substituted config, and never commit them.
+
+### Hand-off to PyCustomerHub
+
+```yaml
+destinations:
+  - name: cdp
+    type: pycustomerhub
+    purpose: analytics
+    pycustomerhub:
+      url: https://cdp.example.com     # PyCustomerHub API base URL
+      write_key: "${PCH_WRITE_KEY}"    # a key from PCH_HTTP_WRITE_KEYS
+      identity_field: anonymous_id     # or user_id for un-pseudonymized customer ids
+```
+
+- `distinct_id` becomes `anonymousId` by default. With pseudonymization on, it is
+  a `sha256:` value, so PyCustomerHub keeps an anonymous profile. Use `user_id`
+  only when the id is a stable customer id you are allowed to send.
+- `messageId` is the PyTagShield event id. PyCustomerHub uses a UUID `messageId`
+  as its own event id, so retries land on the same CDP event.
+- The consent decision travels in `context.consent` (`pytagshield.consent.v1`).
+  PyTagShield decides consent; PyCustomerHub records it.
+- PyCustomerHub's tracking source publishes to Kafka. Without a broker it answers
+  `500` and the delivery shows `failed` in `/api/v1/deliveries`.
+
+### Event ids and correlation
+
+Send `event_id` (a UUID; PostHog's `uuid` is accepted as an alias) and PyTagShield
+keeps it as the event's id instead of minting a new one. It appears in the ingest
+response, the webhook envelope and as PyCustomerHub's `messageId`, so one logical
+event dedupes on every hop. An `x-correlation-id` request header is carried in
+`context.correlation_id` and forwarded as a header to PyCustomerHub.
+
+### Ingest status
+
+| `status` | Meaning |
+| --- | --- |
+| `accepted` | Processed. Enqueued to every allowed destination, or every destination was skipped by consent (see `skipped`) |
+| `partially_accepted` | Some destination queues rejected the event |
+| `backpressure` | Every queue was full (HTTP 429); retry later |
+| `rejected` | Enqueue failed for another reason |
+| `unrouted` | No route matched, so the event went nowhere. A configuration gap, not a delivery |
 
 ## Privacy model
 
@@ -252,7 +294,7 @@ cd PyTagShield && pytest tests/
 ## Status and roadmap
 
 - [x] Core pipeline: validation, consent, transforms, minimization, routing
-- [x] Destinations: PostHog, GA4, Meta CAPI, sGTM, webhook, log
+- [x] Destinations: PostHog, GA4, Meta CAPI, sGTM, webhook, PyCustomerHub, log
 - [x] Bounded delivery workers with retries and exponential backoff
 - [x] Python bindings and PyPI package
 - [x] Click-ID preservation and Prometheus metrics

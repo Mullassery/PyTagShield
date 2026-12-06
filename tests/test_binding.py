@@ -1,7 +1,7 @@
 import json
 import pytagshield
 
-assert pytagshield.__version__ == "0.3.0"
+assert pytagshield.__version__ == "0.4.0"
 assert pytagshield.Config is pytagshield._core.Config
 
 CONFIG = """

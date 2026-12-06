@@ -137,7 +137,18 @@ fn context_from_headers(headers: &HeaderMap) -> EventContext {
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
 
-    EventContext { ip, user_agent }
+    let correlation_id = headers
+        .get("x-correlation-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
+        .map(str::to_owned);
+
+    EventContext {
+        ip,
+        user_agent,
+        correlation_id,
+    }
 }
 
 fn parse_json(
@@ -232,6 +243,7 @@ pub async fn ingest_batch(
         "validation_failed": 0usize,
         "backpressure": 0usize,
         "partially_accepted": 0usize,
+        "unrouted": 0usize,
     });
 
     for (index, event) in events.into_iter().enumerate() {
@@ -249,6 +261,9 @@ pub async fn ingest_batch(
                     "backpressure" => {
                         summary["backpressure"] =
                             json!(summary["backpressure"].as_u64().unwrap_or(0) + 1)
+                    }
+                    "unrouted" => {
+                        summary["unrouted"] = json!(summary["unrouted"].as_u64().unwrap_or(0) + 1)
                     }
                     _ => {
                         summary["partially_accepted"] =
