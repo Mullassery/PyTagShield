@@ -139,9 +139,37 @@ pub enum DefaultPolicy {
     Allow,
 }
 
+/// How consent is held and evaluated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConsentMode {
+    /// Per-purpose booleans from the event and `POST /api/v1/consent`.
+    #[default]
+    Legacy,
+    /// `consent.v1` records from the CMP (`POST /api/v1/consent/records`),
+    /// evaluated per purpose and per destination vendor. No record means no
+    /// delivery to destinations that need a consent-based purpose.
+    Canonical,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConsentConfig {
+    /// `legacy` (default) or `canonical`.
+    #[serde(default)]
+    pub mode: ConsentMode,
+    /// Canonical mode: a destination's `vendor` must be granted explicitly;
+    /// a vendor the record does not mention blocks delivery.
+    #[serde(default = "default_true")]
+    pub require_vendor_consent: bool,
+    /// Canonical mode: records collected under another policy version need
+    /// revalidation (not delivered) until the CMP sends a current one.
+    #[serde(default)]
+    pub current_policy_version: Option<String>,
+    /// Canonical mode: records stored longer ago than this are treated as
+    /// stale (not delivered) until refreshed.
+    #[serde(default)]
+    pub max_record_age_secs: Option<i64>,
     /// Purposes understood by this instance.
     #[serde(default = "default_purposes")]
     pub purposes: Vec<String>,
@@ -171,6 +199,10 @@ impl Default for ConsentConfig {
     fn default() -> Self {
         Self {
             purposes: default_purposes(),
+            mode: ConsentMode::Legacy,
+            require_vendor_consent: true,
+            current_policy_version: None,
+            max_record_age_secs: None,
             default_policy: DefaultPolicy::Deny,
             store_ttl_secs: default_consent_ttl(),
             store_max_entries: default_consent_store_max(),
@@ -501,6 +533,10 @@ pub struct DestinationConfig {
     /// Consent purpose required before events may be delivered here.
     #[serde(default)]
     pub purpose: Option<String>,
+    /// Vendor whose consent the destination also needs in canonical mode
+    /// (`google`, `meta`, `posthog`, ...). Ignored in legacy mode.
+    #[serde(default)]
+    pub vendor: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// Restrict IP forwarding for this destination. `false` guarantees the
@@ -687,6 +723,21 @@ impl Config {
         if self.consent.store_max_entries == 0 {
             return err("consent.store_max_entries must be > 0".into());
         }
+        if self.consent.mode == ConsentMode::Canonical {
+            for p in &self.consent.purposes {
+                if crate::canonical::legal_basis(p).is_none() {
+                    let known: Vec<&str> =
+                        crate::canonical::TAXONOMY.iter().map(|(n, _)| *n).collect();
+                    return err(format!(
+                        "consent.purposes: '{p}' is not a canonical purpose (known: {})",
+                        known.join(", ")
+                    ));
+                }
+            }
+            if self.consent.max_record_age_secs.is_some_and(|s| s <= 0) {
+                return err("consent.max_record_age_secs must be > 0".into());
+            }
+        }
 
         if self.minimization.pseudonymize_ids && self.minimization.pseudonymize_salt.is_empty() {
             return err(
@@ -720,6 +771,17 @@ impl Config {
             }
             if !seen_dest.insert(&d.name) {
                 return err(format!("duplicate destination name '{}'", d.name));
+            }
+            if let Some(v) = &d.vendor {
+                let ok = v.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                    && v.chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+                if !ok {
+                    return err(format!(
+                        "destination '{}': vendor must be lower_snake_case",
+                        d.name
+                    ));
+                }
             }
             if let Some(p) = &d.purpose {
                 if !self.consent.purposes.contains(p) {

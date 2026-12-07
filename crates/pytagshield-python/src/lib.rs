@@ -299,6 +299,32 @@ impl PyPipeline {
         }))
     }
 
+    /// Store a full `consent.v1` record from the CMP (requires
+    /// `consent.mode: canonical`). Returns `{"result": "applied" |
+    /// "duplicate" | "stale", "consent_revision": <held revision>}`. A stale
+    /// record (older, or same revision with other content) is not applied.
+    #[pyo3(signature = (record,))]
+    fn put_consent_record(&self, py: Python<'_>, record: Bound<'_, PyAny>) -> PyResult<PyObject> {
+        if self.inner.config().consent.mode != pytagshield_core::config::ConsentMode::Canonical {
+            return Err(PyValueError::new_err(
+                "consent records need consent.mode: canonical",
+            ));
+        }
+        let raw = py_to_value(&record)?;
+        let parsed = pytagshield_core::canonical::parse_record(&raw)
+            .map_err(|e| PyValueError::new_err(format!("invalid consent.v1 record: {e}")))?;
+        let (write, held) = self.inner.consent_store().put_record(
+            parsed,
+            chrono::Utc::now(),
+            self.inner.config().consent.store_max_entries,
+        );
+        if write == pytagshield_core::consent::RecordWrite::Stale {
+            pytagshield_core::Metrics::inc(&self.inner.metrics().consent_records_stale);
+        }
+        let v = serde_json::json!({"result": write, "consent_revision": held});
+        Ok(value_to_py(py, &v).unbind())
+    }
+
     /// Number of consent entries currently held (expired entries may
     /// still be counted until the next write prunes them).
     #[getter]

@@ -6,13 +6,15 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::attribution::{preserve as preserve_attribution, AttributionReport};
-use crate::config::Config;
-use crate::consent::{resolve as resolve_consent, ConsentSnapshot, ConsentStore};
+use crate::config::{Config, ConsentMode};
+use crate::consent::{
+    resolve as resolve_consent, resolve_canonical, ConsentSnapshot, ConsentStore,
+};
 use crate::error::PipelineError;
 use crate::event::{Event, EventContext};
 use crate::metrics::Metrics;
 use crate::minimize::{minimize, MinimizationReport};
-use crate::route::{resolve as resolve_routes, RoutingOutcome, SkippedDestination};
+use crate::route::{resolve_at as resolve_routes, RoutingOutcome, SkippedDestination};
 use crate::transform::{apply as apply_transforms, TransformReport};
 
 /// Why a selected destination did not receive an enqueue attempt.
@@ -27,6 +29,10 @@ pub struct EnqueueRejection {
 pub struct ProcessedEvent {
     pub event: Event,
     pub consent: ConsentSnapshot,
+    /// Keyed hash of the raw distinct id, used to re-check consent at
+    /// delivery time without keeping the raw id on the queue.
+    #[serde(skip)]
+    pub subject_key: String,
     pub routing: RoutingOutcome,
     pub transforms: TransformReport,
     pub attribution: AttributionReport,
@@ -154,14 +160,27 @@ impl Pipeline {
 
         // Consent resolution uses the raw identifier, which stays in memory
         // only and is pseudonymized later, before any egress.
-        let stored =
-            self.consent_store
-                .get(&event.distinct_id, now, self.config.consent.store_ttl_secs);
-        let consent = resolve_consent(
-            event.consent.as_ref(),
-            stored.as_ref(),
-            &self.config.consent,
-        );
+        let subject_key = self.consent_store.subject_key(&event.distinct_id);
+        let consent = match self.config.consent.mode {
+            ConsentMode::Legacy => {
+                let stored = self.consent_store.get(
+                    &event.distinct_id,
+                    now,
+                    self.config.consent.store_ttl_secs,
+                );
+                resolve_consent(
+                    event.consent.as_ref(),
+                    stored.as_ref(),
+                    &self.config.consent,
+                )
+            }
+            ConsentMode::Canonical => resolve_canonical(
+                event.consent.as_ref(),
+                self.consent_store.record_by_key(&subject_key),
+                &self.config.consent,
+                now,
+            ),
+        };
 
         let mut transform_report = TransformReport::default();
         apply_transforms(
@@ -191,6 +210,8 @@ impl Pipeline {
             &self.config.routes,
             &self.config.destinations,
             &consent,
+            &self.config.consent,
+            now,
         );
 
         // Metrics bookkeeping.
@@ -204,6 +225,10 @@ impl Pipeline {
         for skipped in &routing.skipped {
             if skipped.reason.starts_with("consent_denied") {
                 Metrics::inc(&self.metrics.consent_denied_destinations);
+            } else if skipped.reason.starts_with("consent_unknown")
+                || skipped.reason.starts_with("consent_revalidation")
+            {
+                Metrics::inc(&self.metrics.consent_unknown_destinations);
             } else if skipped.reason == "destination_disabled" {
                 Metrics::inc(&self.metrics.disabled_destinations);
             }
@@ -227,6 +252,7 @@ impl Pipeline {
         Ok(ProcessedEvent {
             event,
             consent,
+            subject_key,
             routing,
             transforms: transform_report,
             attribution: attribution_report,
@@ -252,6 +278,7 @@ pub fn process_and_enqueue(
     let processed = pipeline.process(raw, context)?;
     let event = processed.event.clone();
     let consent = processed.consent.clone();
+    let subject_key = processed.subject_key.clone();
     let mut outcome = IngestOutcome::new(processed);
 
     for destination in outcome.destinations.clone() {
@@ -262,6 +289,7 @@ pub fn process_and_enqueue(
         let task = crate::delivery::DeliveryTask {
             event: event.clone(),
             consent: consent.clone(),
+            subject_key: subject_key.clone(),
         };
         match tx.try_send(task) {
             Ok(()) => {

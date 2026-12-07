@@ -39,6 +39,13 @@ pub struct Metrics {
     pub delivery_succeeded: AtomicU64,
     /// Deliveries abandoned after the configured attempt budget.
     pub delivery_failed: AtomicU64,
+    /// Destination selections skipped because consent was unknown or needs
+    /// revalidation (canonical mode).
+    pub consent_unknown_destinations: AtomicU64,
+    /// Queued deliveries dropped by the consent re-check before an attempt.
+    pub suppressed_at_delivery: AtomicU64,
+    /// Canonical consent records rejected as stale.
+    pub consent_records_stale: AtomicU64,
     /// HTTP requests rejected by the concurrency limiter or auth layer.
     pub requests_denied: AtomicU64,
 }
@@ -96,6 +103,24 @@ impl Metrics {
             "pytagshield_consent_denied_destinations",
             "Destination selections denied by consent",
             self.consent_denied_destinations.load(Ordering::Relaxed),
+        );
+        line(
+            &mut out,
+            "pytagshield_consent_unknown_destinations",
+            "Destination selections skipped: consent unknown or needing revalidation",
+            self.consent_unknown_destinations.load(Ordering::Relaxed),
+        );
+        line(
+            &mut out,
+            "pytagshield_suppressed_at_delivery",
+            "Queued deliveries suppressed by the consent re-check",
+            self.suppressed_at_delivery.load(Ordering::Relaxed),
+        );
+        line(
+            &mut out,
+            "pytagshield_consent_records_stale",
+            "Canonical consent records rejected as stale",
+            self.consent_records_stale.load(Ordering::Relaxed),
         );
         line(
             &mut out,

@@ -9,6 +9,7 @@
 //! live in the optional `pytagshield-python` crate.
 
 pub mod attribution;
+pub mod canonical;
 pub mod config;
 pub mod consent;
 pub mod delivery;

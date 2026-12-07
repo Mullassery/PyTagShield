@@ -46,9 +46,13 @@ pub fn build_state(config: Config) -> Arc<AppState> {
     let delivery_log = Arc::new(DeliveryLog::new(config.delivery.log_capacity));
     let pipeline = Arc::new(Pipeline::new(
         config.clone(),
-        consent_store,
+        consent_store.clone(),
         metrics.clone(),
     ));
+    let recheck = pytagshield_core::delivery::ConsentRecheck {
+        store: consent_store,
+        config: config.consent.clone(),
+    };
 
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(config.delivery.http_timeout_secs))
@@ -64,13 +68,14 @@ pub fn build_state(config: Config) -> Arc<AppState> {
         let capacity = dest.effective_queue_capacity(&config.delivery);
         let (tx, rx) = mpsc::channel(capacity);
         queues.insert(dest.name.clone(), tx);
-        tokio::spawn(pytagshield_core::delivery::run_delivery_worker(
+        tokio::spawn(pytagshield_core::delivery::run_delivery_worker_checked(
             dest.clone(),
             config.delivery.clone(),
             http.clone(),
             metrics.clone(),
             delivery_log.clone(),
             rx,
+            Some(recheck.clone()),
         ));
     }
 
@@ -100,6 +105,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/event", post(handlers::ingest_event))
         .route("/api/v1/batch", post(handlers::ingest_batch))
         .route("/api/v1/consent", post(handlers::set_consent))
+        .route(
+            "/api/v1/consent/records",
+            post(handlers::put_consent_record),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             handlers::require_token,
@@ -183,5 +192,116 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    const CANONICAL: &str = "consent:
+  mode: canonical
+  purposes: [analytics, advertising]
+destinations:
+  - name: ga
+    type: log
+    purpose: analytics
+    vendor: google
+  - name: meta
+    type: log
+    purpose: advertising
+    vendor: meta
+routes:
+  - name: all
+    match:
+      events: [\"purchase\"]
+    destinations: [ga, meta]
+";
+
+    fn record(revision: i64, status: &str) -> String {
+        let withdrawn = if status == "withdrawn" {
+            r#","withdrawn_at":"2026-01-02T00:00:00Z""#
+        } else {
+            ""
+        };
+        format!(
+            r#"{{"schema":"consent.v1","consent_id":"c1","subject_id":"u1","source":"cmp",
+            "policy_version":"2026.1","consent_revision":{revision},"jurisdiction":"IN",
+            "status":"{status}","purposes":{{"analytics":"granted","advertising":"granted"}},
+            "vendors":{{"google":"granted","meta":"denied"}},
+            "collected_at":"2026-01-01T00:00:00Z","effective_at":"2026-01-01T00:00:00Z"{withdrawn}}}"#
+        )
+    }
+
+    async fn post(app: &Router, uri: &str, body: String) -> (StatusCode, serde_json::Value) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn canonical_records_gate_routing_by_purpose_vendor_and_revision() {
+        let app = build_router(build_state(config(CANONICAL)));
+        let event = r#"{"event":"purchase","distinct_id":"u1","consent":{"analytics":true,"advertising":true}}"#;
+
+        // No record: the browser's "granted" is not enough.
+        let (status, body) = post(&app, "/api/v1/event", event.into()).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(body["destinations"], serde_json::json!([]));
+        assert_eq!(
+            body["skipped"][0]["reason"],
+            "consent_unknown:analytics:no_record"
+        );
+
+        let (status, body) = post(&app, "/api/v1/consent/records", record(2, "active")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["result"], "applied");
+
+        // Analytics to Google is allowed; advertising to Meta is vendor-denied.
+        let (_, body) = post(&app, "/api/v1/event", event.into()).await;
+        assert_eq!(body["destinations"], serde_json::json!(["ga"]));
+        assert_eq!(
+            body["skipped"][0]["reason"],
+            "consent_denied:advertising:vendor_denied"
+        );
+
+        // An older revision is refused.
+        let (status, body) = post(&app, "/api/v1/consent/records", record(1, "active")).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["held_revision"], 2);
+
+        // Withdrawal stops everything.
+        let (status, _) = post(&app, "/api/v1/consent/records", record(3, "withdrawn")).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = post(&app, "/api/v1/event", event.into()).await;
+        assert_eq!(body["destinations"], serde_json::json!([]));
+        assert_eq!(
+            body["skipped"][0]["reason"],
+            "consent_denied:analytics:withdrawn"
+        );
+    }
+
+    #[tokio::test]
+    async fn records_endpoint_needs_canonical_mode_and_valid_records() {
+        let app = build_router(build_state(config("")));
+        let (status, _) = post(&app, "/api/v1/consent/records", record(1, "active")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let app = build_router(build_state(config(CANONICAL)));
+        let (status, body) = post(
+            &app,
+            "/api/v1/consent/records",
+            r#"{"schema":"consent.v2"}"#.into(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["message"].as_str().unwrap().contains("consent.v1"));
     }
 }

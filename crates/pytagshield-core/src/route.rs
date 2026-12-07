@@ -1,6 +1,7 @@
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::config::{DestinationConfig, MatchRule, RouteConfig};
+use crate::config::{ConsentConfig, DestinationConfig, MatchRule, RouteConfig};
 use crate::consent::ConsentSnapshot;
 use crate::event::Event;
 
@@ -81,6 +82,26 @@ pub fn resolve(
     destinations: &[DestinationConfig],
     consent: &ConsentSnapshot,
 ) -> RoutingOutcome {
+    resolve_at(
+        event,
+        routes,
+        destinations,
+        consent,
+        &ConsentConfig::default(),
+        Utc::now(),
+    )
+}
+
+/// [`resolve`] with the consent configuration and clock made explicit. In
+/// canonical mode each destination is checked for its purpose *and* vendor.
+pub fn resolve_at(
+    event: &Event,
+    routes: &[RouteConfig],
+    destinations: &[DestinationConfig],
+    consent: &ConsentSnapshot,
+    consent_cfg: &ConsentConfig,
+    now: DateTime<Utc>,
+) -> RoutingOutcome {
     let mut outcome = RoutingOutcome::default();
 
     for route in routes {
@@ -113,13 +134,11 @@ pub fn resolve(
             });
             continue;
         }
-        if !consent.allows(dest.purpose.as_deref()) {
+        let gate = consent.gate(dest, consent_cfg, now);
+        if !gate.permitted {
             outcome.skipped.push(SkippedDestination {
                 destination: dest.name.clone(),
-                reason: format!(
-                    "consent_denied:{}",
-                    dest.purpose.as_deref().unwrap_or("unknown")
-                ),
+                reason: gate.reason,
             });
             continue;
         }
@@ -216,6 +235,7 @@ mod tests {
                 enabled: true,
                 forward_ip: None,
                 queue_capacity: None,
+                vendor: None,
                 posthog: None,
                 ga4: None,
                 meta: None,
@@ -230,6 +250,7 @@ mod tests {
                 enabled: true,
                 forward_ip: None,
                 queue_capacity: None,
+                vendor: None,
                 posthog: None,
                 ga4: None,
                 meta: None,
@@ -244,6 +265,7 @@ mod tests {
                 enabled: false,
                 forward_ip: None,
                 queue_capacity: None,
+                vendor: None,
                 posthog: None,
                 ga4: None,
                 meta: None,

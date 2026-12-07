@@ -18,6 +18,7 @@ pub enum AppError {
     Unauthorized,
     NotFound(String),
     BadRequest(String),
+    Conflict(Value),
     Internal(String),
 }
 
@@ -49,6 +50,7 @@ impl IntoResponse for AppError {
                 Json(json!({"error": "bad_request", "message": msg})),
             )
                 .into_response(),
+            AppError::Conflict(body) => (StatusCode::CONFLICT, Json(body)).into_response(),
             AppError::Internal(msg) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": "internal", "message": msg})),
@@ -348,6 +350,57 @@ pub async fn set_consent(
     .into_response())
 }
 
+/// `POST /api/v1/consent/records` — store a full `consent.v1` record from
+/// the CMP (canonical mode). Revisions are kept in order: an older revision,
+/// or the same revision with different content, is refused with 409.
+pub async fn put_consent_record(
+    State(state): State<Arc<AppState>>,
+    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, AppError> {
+    if state.config.consent.mode != pytagshield_core::config::ConsentMode::Canonical {
+        return Err(AppError::BadRequest(
+            "consent records need consent.mode: canonical".into(),
+        ));
+    }
+    let raw = parse_json(body)?;
+    let record = pytagshield_core::canonical::parse_record(&raw)
+        .map_err(|e| AppError::BadRequest(format!("invalid consent.v1 record: {e}")))?;
+    if record.subject_id.chars().count() > state.config.ingest.max_distinct_id_len {
+        return Err(AppError::BadRequest(format!(
+            "'subject_id' must be 1..={} characters",
+            state.config.ingest.max_distinct_id_len
+        )));
+    }
+    let revision = record.consent_revision;
+    let status = record.status.clone();
+    let (write, held) = state.pipeline.consent_store().put_record(
+        record,
+        chrono::Utc::now(),
+        state.config.consent.store_max_entries,
+    );
+    match write {
+        pytagshield_core::consent::RecordWrite::Stale => {
+            pytagshield_core::Metrics::inc(&state.metrics.consent_records_stale);
+            tracing::info!(revision, held, "stale consent record rejected");
+            Err(AppError::Conflict(json!({
+                "error": "stale_revision",
+                "message": "a newer or conflicting revision is already held",
+                "consent_revision": revision,
+                "held_revision": held,
+            })))
+        }
+        write => {
+            tracing::info!(revision, status = %status, result = ?write, "consent record stored");
+            Ok(Json(json!({
+                "result": write,
+                "consent_revision": held,
+                "status": status,
+            }))
+            .into_response())
+        }
+    }
+}
+
 /// `GET /api/v1/consent/{distinct_id}` — read stored consent.
 pub async fn get_consent(
     State(state): State<Arc<AppState>>,
@@ -400,6 +453,7 @@ pub async fn healthz(State(state): State<Arc<AppState>>) -> Json<Value> {
         "uptime_secs": state.uptime_secs(),
         "destinations_enabled": state.queues.len(),
         "consent_entries": state.pipeline.consent_store().len(),
+        "consent_records": state.pipeline.consent_store().record_count(),
     }))
 }
 

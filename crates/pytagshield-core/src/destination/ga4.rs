@@ -122,12 +122,10 @@ mod tests {
 
     #[test]
     fn timestamp_is_micros_string() {
-        let plan = collect(&settings(), &event(), false);
+        let ev = event();
+        let plan = collect(&settings(), &ev, false);
         let micros = plan.body["timestamp_micros"].as_str().unwrap();
-        assert_eq!(
-            micros.parse::<i64>().unwrap(),
-            event().timestamp_millis * 1000
-        );
+        assert_eq!(micros.parse::<i64>().unwrap(), ev.timestamp_millis * 1000);
     }
 
     #[test]

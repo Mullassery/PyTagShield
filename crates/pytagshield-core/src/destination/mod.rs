@@ -150,6 +150,7 @@ mod tests {
             enabled: true,
             forward_ip: None,
             queue_capacity: None,
+            vendor: None,
             posthog: Some(PosthogSettings {
                 api_key: "phc_key".into(),
                 host: "us.i.posthog.com".into(),
@@ -182,6 +183,7 @@ mod tests {
             enabled: true,
             forward_ip: Some(true),
             queue_capacity: None,
+            vendor: None,
             posthog: Some(PosthogSettings {
                 api_key: "k".into(),
                 host: "https://eu.i.posthog.com".into(),
@@ -208,6 +210,7 @@ mod tests {
             enabled: true,
             forward_ip: None,
             queue_capacity: None,
+            vendor: None,
             posthog: None,
             ga4: None,
             meta: None,
@@ -238,6 +241,7 @@ mod tests {
             enabled: true,
             forward_ip: None,
             queue_capacity: None,
+            vendor: None,
             posthog: None,
             ga4: None,
             meta: None,

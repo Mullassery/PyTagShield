@@ -68,14 +68,15 @@ mod tests {
 
     #[test]
     fn payload_matches_capture_schema() {
-        let plan = capture(&settings(), &event(), false);
+        let ev = event();
+        let plan = capture(&settings(), &ev, false);
         assert_eq!(plan.body["api_key"], "phc_test");
         assert_eq!(plan.body["event"], "purchase");
         assert_eq!(plan.body["distinct_id"], "abc");
         assert_eq!(plan.body["uuid"], plan.body["uuid"].as_str().unwrap());
         assert_eq!(plan.body["properties"]["revenue"], 12.5);
         assert_eq!(plan.body["properties"]["$lib"], "pytagshield");
-        assert_eq!(plan.body["timestamp"], event().timestamp_rfc3339());
+        assert_eq!(plan.body["timestamp"], ev.timestamp_rfc3339());
         assert!(plan.body["properties"]["$ip"].is_null());
     }
 

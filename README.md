@@ -39,8 +39,14 @@ data has already left your boundary.
 PyTagShield runs the privacy-sensitive stages **before** egress:
 
 - **Consent is a gate, not a report.** A destination receives an event only when
-  its required purpose is granted. The default policy is `deny`, and precedence
-  is explicit: event payload → stored consent → configured default.
+  its required purpose is granted. The default policy is `deny`. Stored
+  (server-side) consent is the reference: consent carried on an event can
+  narrow it but never grant what stored consent denies. With no stored consent,
+  the event's values apply, then the default.
+- **Canonical consent (opt-in).** With `consent.mode: canonical`, PyTagShield
+  holds the CMP's `consent.v1` records and checks every destination per purpose
+  *and* vendor. No record means nothing is sent. See
+  [Canonical consent](#canonical-consent).
 - **Minimize before sending.** Drop or allowlist properties, cap count and depth,
   truncate strings, clear IPs, and pseudonymize identifiers with a salted hash.
 - **Deterministic transforms.** Rename, drop and map always run. Enrichment
@@ -59,7 +65,7 @@ pip install pytagshield
 uv add pytagshield
 ```
 
-Current release: **0.4.0**. Requires CPython 3.10+. The published wheel is
+Current release: **0.5.0**. Requires CPython 3.10+. The published wheel is
 cp310-abi3 (macOS arm64 today); other platforms install from source with
 Rust 1.75+ (see [Development](#development)).
 
@@ -117,6 +123,8 @@ Store and reuse consent decisions:
 ```python
 pipeline.set_consent("user-42", {"analytics": True, "advertising": False})
 print(pipeline.get_consent("user-42"))
+# canonical mode: store the CMP's consent.v1 record instead
+# pipeline.put_consent_record(record)
 print(pipeline.metrics())  # Prometheus text
 ```
 
@@ -129,7 +137,8 @@ PYTAGSHIELD_CONFIG=config.yaml cargo run -p pytagshield-server
 ```
 
 The server exposes `/api/v1/event`, `/api/v1/batch`, `/api/v1/consent`,
-`/healthz`, and Prometheus `/metrics`, with optional bearer-token auth,
+`/api/v1/consent/records` (canonical mode), `/api/v1/deliveries`, `/healthz`,
+and Prometheus `/metrics`, with optional bearer-token auth,
 bounded queues, and graceful SIGINT/SIGTERM shutdown.
 
 ## How the pipeline works
@@ -137,12 +146,12 @@ bounded queues, and graceful SIGINT/SIGTERM shutdown.
 ```mermaid
 flowchart LR
     In[Raw event] --> V[Validate<br/>types · limits · clock skew]
-    V --> C[Resolve consent<br/>event → stored → default]
+    V --> C[Resolve consent<br/>stored, narrowed by event]
     C --> T[Transform<br/>rename · drop · map · gated set]
     T --> M[Minimize<br/>PII · depth · size · pseudonymize]
     M --> R[Route<br/>rules + purpose gates]
     R --> Q[Bounded queues]
-    Q --> D[Deliver<br/>retry · backoff · logs]
+    Q --> D[Deliver<br/>consent re-check · retry · backoff · logs]
     D --> Dest[PostHog · GA4 · Meta · sGTM · webhook · PyCustomerHub]
 ```
 
@@ -159,7 +168,7 @@ ignored. The main sections are:
 | --- | --- |
 | `server` | Listen address, body limit, concurrency limit |
 | `ingest` | Bearer token, required IDs, batch size, timestamp skew, event/property limits |
-| `consent` | Purposes, default policy (`deny`/`allow`), store TTL and capacity |
+| `consent` | Mode (`legacy`/`canonical`), purposes, default policy (`deny`/`allow`), store TTL and capacity, vendor and revalidation options |
 | `minimization` | Pseudonymization salt, drop/allowlist, property/depth/string caps, IP forwarding |
 | `transforms` | Ordered `rename` / `drop` / `set` / `map` rules with optional match clauses |
 | `attribution` | Preserve click IDs (`gclid`, `fbclid`, `msclkid`, `ttclid`, …) into canonical keys |
@@ -168,7 +177,65 @@ ignored. The main sections are:
 | `delivery` | Queue capacity, timeout, attempts, backoff and log capacity |
 
 A destination is only dispatched when a route matched **and** the destination is
-enabled **and** its required purpose is granted.
+enabled **and** its required purpose is granted. The delivery worker checks
+consent again before every attempt, including retries: if consent was withdrawn
+after the event was queued, the delivery is recorded as `suppressed` and not sent.
+
+### Canonical consent
+
+The CMP decides consent; PyTagShield enforces a copy of its decision. In
+canonical mode the copy is the shared `consent.v1` record from
+pyconsent (the stack's shared consent contract), and routing uses a Rust
+port of pyconsent's `evaluate()`. It passes the same conformance vectors
+(`crates/pytagshield-core/tests/fixtures/consent-vectors.v1.json`).
+
+```yaml
+consent:
+  mode: canonical
+  purposes: [analytics, advertising]   # must be pyconsent taxonomy purposes
+  require_vendor_consent: true          # default; a vendor not in the record is UNKNOWN
+  current_policy_version: "2026.1"      # optional; older records need revalidation
+  max_record_age_secs: 86400            # optional; older copies need revalidation
+
+destinations:
+  - name: meta
+    type: meta
+    purpose: advertising
+    vendor: meta                        # checked against the record's vendors
+```
+
+Store records from your CMP's webhook (or a reconciliation job):
+
+```bash
+curl -X POST localhost:8080/api/v1/consent/records \
+  -H 'authorization: Bearer $TOKEN' -H 'content-type: application/json' \
+  -d @consent-record.json
+```
+
+| Response | When |
+| --- | --- |
+| `200 {"result": "applied"}` | New subject, or a higher `consent_revision` |
+| `200 {"result": "duplicate"}` | Same revision, same content |
+| `409 {"error": "stale_revision"}` | Older revision, or same revision with different content |
+| `400` | Not a valid `consent.v1` record, or the server is not in canonical mode |
+
+Per destination, the outcome is one of:
+
+| Skip reason | Meaning |
+| --- | --- |
+| `consent_denied:<purpose>:<reason>` | Purpose or vendor denied, record withdrawn, or the event itself withdrew the purpose (`event_denied`) |
+| `consent_unknown:<purpose>:<reason>` | No record, purpose or vendor not collected, record not yet effective |
+| `consent_revalidation:<purpose>:<reason>` | Expired, invalidated, collected under another policy version, or an older copy than `max_record_age_secs` allows |
+
+Purposes whose legal basis is not consent (`essential`, `transactional`) are
+not gated by the record. Consent on the event can still narrow a granted purpose
+but cannot grant one. Records are kept in memory, keyed by a keyed hash of the
+subject id (the key is random per process), up to `store_max_entries`; an
+evicted or restarted store means "no record", so nothing is sent until the CMP
+record is stored again.
+
+Metrics: `pytagshield_consent_unknown_destinations`,
+`pytagshield_suppressed_at_delivery`, `pytagshield_consent_records_stale`.
 
 Outbound webhook events carry the versioned `pytagshield.consent.v1` block:
 granted purposes (`consent`), the full decision map (`consent_decisions`), and
@@ -237,7 +304,9 @@ event dedupes on every hop. An `x-correlation-id` request header is carried in
 
 | Concern | Default behaviour |
 | --- | --- |
-| Consent | `deny` unless a purpose is explicitly granted |
+| Consent | `deny` unless a purpose is explicitly granted; the browser cannot widen stored consent |
+| Consent store | Keyed by a per-process keyed hash of the subject id, not the raw id |
+| Queued events | Consent re-checked before every delivery attempt |
 | Identifier egress | `distinct_id` pseudonymized with SHA-256 + salt |
 | PII properties | Common email/phone/name/address/IP keys dropped |
 | Client IP | Cleared before egress unless `forward_ip` is enabled |
@@ -254,7 +323,7 @@ your legal basis before production use.
 | Object | Members |
 | --- | --- |
 | `Config` | `from_yaml`, `from_path`, `purposes`, `default_policy` |
-| `Pipeline` | `process`, `set_consent`, `get_consent`, `consent_entries`, `metrics` |
+| `Pipeline` | `process`, `set_consent`, `get_consent`, `put_consent_record`, `consent_entries`, `metrics` |
 | Errors | `ValidationError` (with `.errors`), `ConfigError` |
 
 `process(payload, ip=None, user_agent=None)` returns a dict with the normalized
@@ -300,6 +369,7 @@ cd PyTagShield && pytest tests/
 - [x] Python bindings and PyPI package
 - [x] Click-ID preservation and Prometheus metrics
 - [x] Wire the HTTP server binary
+- [x] Canonical `consent.v1` enforcement with vendor checks and delivery-time re-check
 - [ ] Publish container images
 - [ ] Publish Linux and Windows wheels
 - [ ] Pluggable persistent consent store (Redis/Postgres)

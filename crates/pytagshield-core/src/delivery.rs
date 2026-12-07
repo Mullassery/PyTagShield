@@ -6,8 +6,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{DeliveryConfig, DestinationConfig};
-use crate::consent::ConsentSnapshot;
+use crate::config::{ConsentConfig, DeliveryConfig, DestinationConfig};
+use crate::consent::{ConsentSnapshot, ConsentStore};
 use crate::destination::{build, HttpRequestPlan, OutboundPlan};
 use crate::event::Event;
 use crate::metrics::Metrics;
@@ -18,6 +18,16 @@ use crate::metrics::Metrics;
 pub struct DeliveryTask {
     pub event: Event,
     pub consent: ConsentSnapshot,
+    /// Keyed hash of the subject (see [`ConsentStore::subject_key`]); lets
+    /// the worker re-check consent before every attempt.
+    pub subject_key: String,
+}
+
+/// What a delivery worker re-checks consent against before each attempt.
+#[derive(Clone)]
+pub struct ConsentRecheck {
+    pub store: std::sync::Arc<ConsentStore>,
+    pub config: ConsentConfig,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +35,9 @@ pub struct DeliveryTask {
 pub enum DeliveryStatus {
     Delivered,
     Failed,
+    /// Not sent: consent no longer permitted it when the attempt was due
+    /// (for example, withdrawn after the event was queued).
+    Suppressed,
 }
 
 /// Observable outcome of a delivery (success or exhausted retries).
@@ -145,7 +158,22 @@ pub async fn run_delivery_worker(
     client: reqwest::Client,
     metrics: std::sync::Arc<Metrics>,
     log: std::sync::Arc<DeliveryLog>,
+    rx: tokio::sync::mpsc::Receiver<DeliveryTask>,
+) {
+    run_delivery_worker_checked(dest, delivery, client, metrics, log, rx, None).await
+}
+
+/// [`run_delivery_worker`] that re-checks consent before every attempt
+/// (first try and each retry). A task whose consent no longer permits the
+/// destination is recorded as [`DeliveryStatus::Suppressed`] and not sent.
+pub async fn run_delivery_worker_checked(
+    dest: DestinationConfig,
+    delivery: DeliveryConfig,
+    client: reqwest::Client,
+    metrics: std::sync::Arc<Metrics>,
+    log: std::sync::Arc<DeliveryLog>,
     mut rx: tokio::sync::mpsc::Receiver<DeliveryTask>,
+    recheck: Option<ConsentRecheck>,
 ) {
     tracing::debug!(destination = %dest.name, "delivery worker started");
 
@@ -154,8 +182,21 @@ pub async fn run_delivery_worker(
         let mut attempts = 0u32;
         let mut last_error: Option<String> = None;
         let mut finished = false;
+        let mut suppressed: Option<String> = None;
 
         while !finished {
+            if let Some(check) = &recheck {
+                if let Some(reason) = check.store.recheck(
+                    &task.subject_key,
+                    &dest,
+                    &task.consent,
+                    &check.config,
+                    Utc::now(),
+                ) {
+                    suppressed = Some(reason);
+                    break;
+                }
+            }
             attempts += 1;
             Metrics::inc(&metrics.delivery_attempts);
 
@@ -203,15 +244,18 @@ pub async fn run_delivery_worker(
             }
         }
 
-        let status = if last_error.is_some() {
+        let status = if suppressed.is_some() {
+            last_error = suppressed;
+            DeliveryStatus::Suppressed
+        } else if last_error.is_some() {
             DeliveryStatus::Failed
         } else {
             DeliveryStatus::Delivered
         };
-        if status == DeliveryStatus::Failed {
-            Metrics::inc(&metrics.delivery_failed);
-        } else {
-            Metrics::inc(&metrics.delivery_succeeded);
+        match status {
+            DeliveryStatus::Failed => Metrics::inc(&metrics.delivery_failed),
+            DeliveryStatus::Suppressed => Metrics::inc(&metrics.suppressed_at_delivery),
+            DeliveryStatus::Delivered => Metrics::inc(&metrics.delivery_succeeded),
         }
 
         log.push(DeliveryRecord {
@@ -285,5 +329,86 @@ mod tests {
         assert_eq!(recent[2].event_id, "e2");
         // Ids are unique and increasing even after eviction.
         assert!(recent[0].id > recent[1].id && recent[1].id > recent[2].id);
+    }
+
+    #[tokio::test]
+    async fn withdrawal_after_queueing_suppresses_delivery() {
+        use crate::config::{ConsentMode, IngestConfig};
+        use crate::consent::resolve_canonical;
+        use std::sync::Arc;
+
+        let consent_cfg = ConsentConfig {
+            mode: ConsentMode::Canonical,
+            ..ConsentConfig::default()
+        };
+        let store = Arc::new(ConsentStore::new());
+        let rec = |revision: i64, status: &str| {
+            let withdrawn = if status == "withdrawn" {
+                r#","withdrawn_at":"2026-01-02T00:00:00Z""#
+            } else {
+                ""
+            };
+            let raw = format!(
+                r#"{{"schema":"consent.v1","consent_id":"c1","subject_id":"u1","source":"cmp",
+                "policy_version":"p","consent_revision":{revision},"jurisdiction":"IN",
+                "status":"{status}","purposes":{{"analytics":"granted"}},
+                "collected_at":"2026-01-01T00:00:00Z","effective_at":"2026-01-01T00:00:00Z"{withdrawn}}}"#
+            );
+            crate::canonical::parse_record(&serde_json::from_str(&raw).unwrap()).unwrap()
+        };
+        let now = Utc::now();
+        store.put_record(rec(1, "active"), now, 10);
+
+        let event = Event::parse(
+            &serde_json::json!({"event": "purchase", "distinct_id": "u1"}),
+            &IngestConfig::default(),
+            now,
+        )
+        .unwrap();
+        let snapshot = resolve_canonical(None, store.record("u1"), &consent_cfg, now);
+        let dest: DestinationConfig = serde_json::from_value(serde_json::json!({
+            "name": "ga", "type": "log", "purpose": "analytics"
+        }))
+        .unwrap();
+        let metrics = Arc::new(Metrics::default());
+        let log = Arc::new(DeliveryLog::new(10));
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let task = DeliveryTask {
+            event,
+            consent: snapshot,
+            subject_key: store.subject_key("u1"),
+        };
+        tx.send(task.clone()).await.unwrap();
+        // Withdrawn while the second copy waits in the queue.
+        let worker = tokio::spawn(run_delivery_worker_checked(
+            dest,
+            DeliveryConfig::default(),
+            reqwest::Client::new(),
+            metrics.clone(),
+            log.clone(),
+            rx,
+            Some(ConsentRecheck {
+                store: store.clone(),
+                config: consent_cfg,
+            }),
+        ));
+        while log.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        store.put_record(rec(2, "withdrawn"), Utc::now(), 10);
+        tx.send(task).await.unwrap();
+        drop(tx);
+        worker.await.unwrap();
+
+        let records = log.recent(10);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].status, DeliveryStatus::Suppressed);
+        assert_eq!(records[0].attempts, 0);
+        assert_eq!(
+            records[0].error.as_deref(),
+            Some("consent_denied:analytics:withdrawn")
+        );
+        assert_eq!(records[1].status, DeliveryStatus::Delivered);
+        assert_eq!(metrics.suppressed_at_delivery.load(Ordering::Relaxed), 1);
     }
 }
