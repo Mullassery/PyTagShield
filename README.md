@@ -185,7 +185,7 @@ after the event was queued, the delivery is recorded as `suppressed` and not sen
 
 The CMP decides consent; PyTagShield enforces a copy of its decision. In
 canonical mode the copy is the shared `consent.v1` record from
-pyconsent (the stack's shared consent contract), and routing uses a Rust
+[pyconsent](https://github.com/Mullassery/PyConsent) (the stack's shared consent contract), and routing uses a Rust
 port of pyconsent's `evaluate()`. It passes the same conformance vectors
 (`crates/pytagshield-core/tests/fixtures/consent-vectors.v1.json`).
 
