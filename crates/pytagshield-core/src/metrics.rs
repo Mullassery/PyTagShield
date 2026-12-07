@@ -15,6 +15,8 @@ pub struct Metrics {
     pub events_accepted: AtomicU64,
     /// Accepted events that matched no route.
     pub events_unrouted: AtomicU64,
+    /// Events dropped at collection because the person was erased (PyDSR).
+    pub events_erased: AtomicU64,
     /// Route evaluations that matched at least one route.
     pub routes_matched: AtomicU64,
     /// Destination selections blocked by consent.
@@ -91,6 +93,12 @@ impl Metrics {
             "pytagshield_events_unrouted",
             "Accepted events matching no route",
             self.events_unrouted.load(Ordering::Relaxed),
+        );
+        line(
+            &mut out,
+            "pytagshield_events_erased",
+            "Events dropped because the person was erased through PyDSR",
+            self.events_erased.load(Ordering::Relaxed),
         );
         line(
             &mut out,

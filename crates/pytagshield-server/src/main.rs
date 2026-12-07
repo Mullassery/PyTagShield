@@ -46,7 +46,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let config = pytagshield_core::Config::load(&path)?;
     let listen = config.server.listen.clone();
-    let state = app::build_state(config);
+    let state = app::try_build_state(config)?;
     let router = app::build_router(state);
     let listener = TcpListener::bind(&listen).await?;
 

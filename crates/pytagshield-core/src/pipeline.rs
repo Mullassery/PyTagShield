@@ -10,6 +10,7 @@ use crate::config::{Config, ConsentMode};
 use crate::consent::{
     resolve as resolve_consent, resolve_canonical, ConsentSnapshot, ConsentStore,
 };
+use crate::erasure::ErasureGate;
 use crate::error::PipelineError;
 use crate::event::{Event, EventContext};
 use crate::metrics::Metrics;
@@ -33,6 +34,12 @@ pub struct ProcessedEvent {
     /// delivery time without keeping the raw id on the queue.
     #[serde(skip)]
     pub subject_key: String,
+    /// PyDSR fingerprints of the event's identifiers (no raw values); the
+    /// delivery worker re-checks them before every attempt.
+    #[serde(skip)]
+    pub erasure_prints: Vec<String>,
+    /// The person was erased through PyDSR: nothing is routed or delivered.
+    pub erased: bool,
     pub routing: RoutingOutcome,
     pub transforms: TransformReport,
     pub attribution: AttributionReport,
@@ -65,7 +72,11 @@ impl IngestOutcome {
         Self {
             event_id: processed.event.id.clone(),
             event_name: processed.event.name.clone(),
-            status: "accepted",
+            status: if processed.erased {
+                "suppressed"
+            } else {
+                "accepted"
+            },
             consent: processed.consent.granted(),
             consent_source: processed.consent.source,
             matched_routes: processed.routing.matched_routes,
@@ -107,19 +118,46 @@ pub struct Pipeline {
     config: Arc<Config>,
     consent_store: Arc<ConsentStore>,
     metrics: Arc<Metrics>,
+    erasure: Option<Arc<ErasureGate>>,
 }
 
 impl Pipeline {
+    /// Build a pipeline. Panics when `erasure` is configured but its key or
+    /// registry cannot be loaded; use [`Pipeline::try_new`] to handle that.
     pub fn new(
         config: Arc<Config>,
         consent_store: Arc<ConsentStore>,
         metrics: Arc<Metrics>,
     ) -> Self {
-        Self {
+        Self::try_new(config, consent_store, metrics).expect("erasure registry could not be loaded")
+    }
+
+    /// Build a pipeline, loading the PyDSR erasure registry when configured.
+    pub fn try_new(
+        config: Arc<Config>,
+        consent_store: Arc<ConsentStore>,
+        metrics: Arc<Metrics>,
+    ) -> Result<Self, PipelineError> {
+        let erasure = match &config.erasure {
+            Some(cfg) => Some(Arc::new(ErasureGate::from_config(cfg)?)),
+            None => None,
+        };
+        Ok(Self {
             config,
             consent_store,
             metrics,
-        }
+            erasure,
+        })
+    }
+
+    /// Replace the erasure gate (tests, or a registry managed elsewhere).
+    pub fn with_erasure(mut self, gate: Arc<ErasureGate>) -> Self {
+        self.erasure = Some(gate);
+        self
+    }
+
+    pub fn erasure(&self) -> Option<&Arc<ErasureGate>> {
+        self.erasure.as_ref()
     }
 
     pub fn config(&self) -> &Config {
@@ -157,6 +195,18 @@ impl Pipeline {
                 return Err(PipelineError::Validation(err));
             }
         };
+
+        // Erasure is checked first, on the raw identifiers. An erased
+        // person's event is still minimized below but never routed.
+        let erasure_prints = self
+            .erasure
+            .as_ref()
+            .map(|gate| gate.prints(&event))
+            .unwrap_or_default();
+        let erased = self
+            .erasure
+            .as_ref()
+            .is_some_and(|gate| gate.any_erased(&erasure_prints));
 
         // Consent resolution uses the raw identifier, which stays in memory
         // only and is pseudonymized later, before any egress.
@@ -204,6 +254,21 @@ impl Pipeline {
             &self.config.minimization,
             &mut minimization_report,
         );
+
+        if erased {
+            Metrics::inc(&self.metrics.events_erased);
+            return Ok(ProcessedEvent {
+                event,
+                consent,
+                subject_key,
+                erasure_prints,
+                erased,
+                routing: RoutingOutcome::default(),
+                transforms: TransformReport::default(),
+                attribution: AttributionReport::default(),
+                minimization: minimization_report,
+            });
+        }
 
         let routing = resolve_routes(
             &event,
@@ -253,6 +318,8 @@ impl Pipeline {
             event,
             consent,
             subject_key,
+            erasure_prints,
+            erased,
             routing,
             transforms: transform_report,
             attribution: attribution_report,
@@ -279,6 +346,8 @@ pub fn process_and_enqueue(
     let event = processed.event.clone();
     let consent = processed.consent.clone();
     let subject_key = processed.subject_key.clone();
+    let erasure_prints = processed.erasure_prints.clone();
+    let erased = processed.erased;
     let mut outcome = IngestOutcome::new(processed);
 
     for destination in outcome.destinations.clone() {
@@ -290,6 +359,7 @@ pub fn process_and_enqueue(
             event: event.clone(),
             consent: consent.clone(),
             subject_key: subject_key.clone(),
+            erasure_prints: erasure_prints.clone(),
         };
         match tx.try_send(task) {
             Ok(()) => {
@@ -310,7 +380,7 @@ pub fn process_and_enqueue(
     // "accepted", so a caller can tell a routing gap from a delivery.
     // (Consent-denied events keep "accepted": that is a policy decision,
     // reported per destination in `skipped`.)
-    if outcome.matched_routes.is_empty() && outcome.destinations.is_empty() {
+    if !erased && outcome.matched_routes.is_empty() && outcome.destinations.is_empty() {
         outcome.status = "unrouted";
     }
 
@@ -590,5 +660,70 @@ routes:
         assert_eq!(task.event.properties["$attribution"]["gclid"], "g-123");
         // PII is still dropped independently.
         assert!(!task.event.properties.contains_key("email"));
+    }
+
+    #[test]
+    fn erased_people_are_dropped_at_collection() {
+        use crate::erasure::{fingerprint, ErasureGate};
+        use std::collections::{BTreeMap, HashSet};
+
+        let key = b"0123456789abcdef-test-key".to_vec();
+        let gate = ErasureGate::new(
+            key.clone(),
+            BTreeMap::from([("email".to_string(), "properties.email".to_string())]),
+            HashSet::from([fingerprint(&key, "email", "A@B.C")]),
+        )
+        .unwrap();
+        let (p, metrics) = pipeline(&base_config(""));
+        let p = p.with_erasure(Arc::new(gate));
+        let mut q = TestQueues::new(&["ph", "ads"], 4);
+        let consent = serde_json::json!({"analytics": true, "advertising": true});
+
+        let outcome = process_and_enqueue(
+            &p,
+            &q.senders,
+            &raw_event(Some(consent.clone())),
+            EventContext::default(),
+        )
+        .unwrap();
+        assert_eq!(outcome.status, "suppressed");
+        assert!(outcome.destinations.is_empty() && outcome.enqueued.is_empty());
+        assert!(q.receivers.get_mut("ph").unwrap().try_recv().is_err());
+        assert_eq!(metrics.events_erased.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.events_accepted.load(Ordering::Relaxed), 0);
+
+        // Someone else still flows, and their task carries fingerprints.
+        let mut other = raw_event(Some(consent));
+        other["properties"]["email"] = serde_json::json!("x@y.z");
+        let outcome = process_and_enqueue(&p, &q.senders, &other, EventContext::default()).unwrap();
+        assert_eq!(outcome.status, "accepted");
+        let task = q.receivers.get_mut("ph").unwrap().try_recv().unwrap();
+        assert_eq!(
+            task.erasure_prints,
+            vec![fingerprint(&key, "email", "x@y.z")]
+        );
+    }
+
+    #[test]
+    fn erasure_config_is_validated() {
+        let bad =
+            base_config("erasure:\n  registry: /nonexistent.json\n  identifiers: {email: email}\n");
+        assert!(Config::from_yaml(&bad).is_err());
+        let good = base_config(
+            "erasure:\n  registry: /nonexistent.json\n  identifiers: {email: properties.email}\n",
+        );
+        let cfg = Config::from_yaml(&good).unwrap();
+        // No key in the environment: the pipeline refuses to start.
+        std::env::remove_var("PTS_TEST_NO_SUCH_KEY");
+        let mut cfg2 = cfg.clone();
+        cfg2.erasure.as_mut().unwrap().key_env = Some("PTS_TEST_NO_SUCH_KEY".into());
+        let err = Pipeline::try_new(
+            Arc::new(cfg2),
+            Arc::new(ConsentStore::new()),
+            Arc::new(Metrics::default()),
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("PTS_TEST_NO_SUCH_KEY"));
     }
 }

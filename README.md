@@ -65,7 +65,7 @@ pip install pytagshield
 uv add pytagshield
 ```
 
-Current release: **0.5.0**. Requires CPython 3.10+. The published wheel is
+Current release: **0.6.0**. Requires CPython 3.10+. The published wheel is
 cp310-abi3 (macOS arm64 today); other platforms install from source with
 Rust 1.75+ (see [Development](#development)).
 
@@ -243,6 +243,39 @@ provenance (`consent_source`: `event`, `stored`, or `default`). Consent attaches
 to events, never to CRM records; see
 [docs/squid-consent-contract.md](docs/squid-consent-contract.md).
 
+### Erasure (PyDSR)
+
+People erased through [PyDSR](https://github.com/Mullassery/PyDSR) are dropped
+at collection. PyTagShield reads the registry's JSON export, which holds only
+keyed fingerprints, never identifiers:
+
+```bash
+pydsr tombstones --erasure erasure.db > /etc/pytagshield/erased.json
+```
+
+```yaml
+erasure:
+  registry: /etc/pytagshield/erased.json
+  identifiers:                 # PyDSR identifier kind -> event field
+    subject_id: distinct_id
+    email: properties.email
+  key_env: PYDSR_ERASURE_KEY   # default; the HMAC key PyDSR uses
+  reload_secs: 30              # how often the file is checked for changes
+```
+
+- The event's identifiers are fingerprinted before minimization, from the raw
+  values. A match ends processing: nothing is routed, the ingest `status` is
+  `suppressed`, and `pytagshield_events_erased` counts it.
+- The fingerprints, not the raw values, travel with each queued delivery. A
+  person erased while their event waits in a queue or between retries is
+  suppressed before the next attempt (`erased_subject` in the delivery log).
+- The server refuses to start when `erasure` is configured but the key is not
+  set or the registry cannot be read. A later unreadable file keeps the last
+  good set, so tombstones are never lifted by a bad write.
+- **Not covered:** this is a collection gate. Consent records PyTagShield holds
+  in memory are keyed by a per-process hash of the subject id and disappear on
+  restart. Events already delivered to a destination have to be erased there.
+
 ## Destinations
 
 | Type | Protocol |
@@ -299,6 +332,7 @@ event dedupes on every hop. An `x-correlation-id` request header is carried in
 | `backpressure` | Every queue was full (HTTP 429); retry later |
 | `rejected` | Enqueue failed for another reason |
 | `unrouted` | No route matched, so the event went nowhere. A configuration gap, not a delivery |
+| `suppressed` | The person was erased through PyDSR; nothing was routed (see [Erasure](#erasure-pydsr)) |
 
 ## Privacy model
 
@@ -307,6 +341,7 @@ event dedupes on every hop. An `x-correlation-id` request header is carried in
 | Consent | `deny` unless a purpose is explicitly granted; the browser cannot widen stored consent |
 | Consent store | Keyed by a per-process keyed hash of the subject id, not the raw id |
 | Queued events | Consent re-checked before every delivery attempt |
+| Erased people | Dropped at collection and before every delivery attempt when a PyDSR registry is configured |
 | Identifier egress | `distinct_id` pseudonymized with SHA-256 + salt |
 | PII properties | Common email/phone/name/address/IP keys dropped |
 | Client IP | Cleared before egress unless `forward_ip` is enabled |

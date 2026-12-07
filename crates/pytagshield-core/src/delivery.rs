@@ -21,6 +21,9 @@ pub struct DeliveryTask {
     /// Keyed hash of the subject (see [`ConsentStore::subject_key`]); lets
     /// the worker re-check consent before every attempt.
     pub subject_key: String,
+    /// PyDSR fingerprints of the event's identifiers (see
+    /// [`crate::erasure::ErasureGate::prints`]).
+    pub erasure_prints: Vec<String>,
 }
 
 /// What a delivery worker re-checks consent against before each attempt.
@@ -28,6 +31,9 @@ pub struct DeliveryTask {
 pub struct ConsentRecheck {
     pub store: std::sync::Arc<ConsentStore>,
     pub config: ConsentConfig,
+    /// Erased people are suppressed before every attempt, not only at
+    /// collection.
+    pub erasure: Option<std::sync::Arc<crate::erasure::ErasureGate>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +192,14 @@ pub async fn run_delivery_worker_checked(
 
         while !finished {
             if let Some(check) = &recheck {
+                if check
+                    .erasure
+                    .as_ref()
+                    .is_some_and(|gate| gate.any_erased(&task.erasure_prints))
+                {
+                    suppressed = Some("erased_subject".to_string());
+                    break;
+                }
                 if let Some(reason) = check.store.recheck(
                     &task.subject_key,
                     &dest,
@@ -377,6 +391,7 @@ mod tests {
             event,
             consent: snapshot,
             subject_key: store.subject_key("u1"),
+            erasure_prints: Vec::new(),
         };
         tx.send(task.clone()).await.unwrap();
         // Withdrawn while the second copy waits in the queue.
@@ -388,6 +403,7 @@ mod tests {
             log.clone(),
             rx,
             Some(ConsentRecheck {
+                erasure: None,
                 store: store.clone(),
                 config: consent_cfg,
             }),
@@ -410,5 +426,69 @@ mod tests {
         );
         assert_eq!(records[1].status, DeliveryStatus::Delivered);
         assert_eq!(metrics.suppressed_at_delivery.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn erased_after_queueing_is_suppressed_before_any_attempt() {
+        use crate::erasure::{fingerprint, ErasureGate};
+        use std::collections::{BTreeMap, HashSet};
+        use std::sync::Arc;
+
+        let key = b"0123456789abcdef-test-key".to_vec();
+        let print = fingerprint(&key, "subject_id", "u1");
+        let gate = Arc::new(
+            ErasureGate::new(
+                key,
+                BTreeMap::from([("subject_id".to_string(), "distinct_id".to_string())]),
+                HashSet::from([print.clone()]),
+            )
+            .unwrap(),
+        );
+        let store = Arc::new(ConsentStore::new());
+        let event = Event::parse(
+            &serde_json::json!({"event": "purchase", "distinct_id": "u1"}),
+            &crate::config::IngestConfig::default(),
+            Utc::now(),
+        )
+        .unwrap();
+        let dest: DestinationConfig = serde_json::from_value(serde_json::json!({
+            "name": "ga", "type": "log", "purpose": "analytics"
+        }))
+        .unwrap();
+        let metrics = Arc::new(Metrics::default());
+        let log = Arc::new(DeliveryLog::new(10));
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(DeliveryTask {
+            event,
+            consent: crate::consent::resolve_canonical(
+                None,
+                None,
+                &ConsentConfig::default(),
+                Utc::now(),
+            ),
+            subject_key: store.subject_key("u1"),
+            erasure_prints: vec![print],
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        run_delivery_worker_checked(
+            dest,
+            DeliveryConfig::default(),
+            reqwest::Client::new(),
+            metrics.clone(),
+            log.clone(),
+            rx,
+            Some(ConsentRecheck {
+                erasure: Some(gate),
+                store,
+                config: ConsentConfig::default(),
+            }),
+        )
+        .await;
+        let records = log.recent(10);
+        assert_eq!(records[0].status, DeliveryStatus::Suppressed);
+        assert_eq!(records[0].attempts, 0);
+        assert_eq!(records[0].error.as_deref(), Some("erased_subject"));
     }
 }

@@ -30,6 +30,31 @@ pub struct Config {
     pub routes: Vec<RouteConfig>,
     #[serde(default)]
     pub delivery: DeliveryConfig,
+    /// PyDSR erasure registry checked at collection. Off when omitted.
+    #[serde(default)]
+    pub erasure: Option<ErasureConfig>,
+}
+
+/// Where the PyDSR erasure registry lives and which event fields carry
+/// which identifier kinds.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErasureConfig {
+    /// JSON export of the registry (`pydsr tombstones --erasure <db>`).
+    pub registry: std::path::PathBuf,
+    /// Identifier kind -> event field: `distinct_id` or `properties.<name>`,
+    /// e.g. `{subject_id: distinct_id, email: properties.email}`.
+    pub identifiers: BTreeMap<String, String>,
+    /// Environment variable holding the HMAC key. Default `PYDSR_ERASURE_KEY`.
+    #[serde(default)]
+    pub key_env: Option<String>,
+    /// How often, at most, the registry file is checked for changes.
+    #[serde(default = "default_erasure_reload_secs")]
+    pub reload_secs: u64,
+}
+
+fn default_erasure_reload_secs() -> u64 {
+    30
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -706,6 +731,23 @@ impl Config {
         }
         if self.ingest.max_properties_per_event == 0 {
             return err("ingest.max_properties_per_event must be > 0".into());
+        }
+
+        if let Some(erasure) = &self.erasure {
+            if erasure.identifiers.is_empty() {
+                return err("erasure.identifiers must name at least one field".into());
+            }
+            for (kind, field) in &erasure.identifiers {
+                let ok = field == "distinct_id"
+                    || field
+                        .strip_prefix("properties.")
+                        .is_some_and(|name| !name.is_empty());
+                if kind.trim().is_empty() || !ok {
+                    return err(format!(
+                        "erasure.identifiers.{kind}: use distinct_id or properties.<name>"
+                    ));
+                }
+            }
         }
 
         if self.consent.purposes.is_empty() {

@@ -14,6 +14,7 @@ pub mod config;
 pub mod consent;
 pub mod delivery;
 pub mod destination;
+pub mod erasure;
 pub mod error;
 pub mod event;
 pub mod metrics;

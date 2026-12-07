@@ -39,19 +39,27 @@ impl AppState {
 ///
 /// Must run inside a Tokio runtime (the delivery workers are spawned onto
 /// the current runtime).
+#[cfg(test)]
 pub fn build_state(config: Config) -> Arc<AppState> {
+    try_build_state(config).expect("pytagshield state")
+}
+
+/// Like [`build_state`], but reports a missing erasure key or an
+/// unreadable erasure registry instead of panicking.
+pub fn try_build_state(config: Config) -> Result<Arc<AppState>, pytagshield_core::PipelineError> {
     let config = Arc::new(config);
     let metrics = Arc::new(Metrics::default());
     let consent_store = Arc::new(ConsentStore::new());
     let delivery_log = Arc::new(DeliveryLog::new(config.delivery.log_capacity));
-    let pipeline = Arc::new(Pipeline::new(
+    let pipeline = Arc::new(Pipeline::try_new(
         config.clone(),
         consent_store.clone(),
         metrics.clone(),
-    ));
+    )?);
     let recheck = pytagshield_core::delivery::ConsentRecheck {
         store: consent_store,
         config: config.consent.clone(),
+        erasure: pipeline.erasure().cloned(),
     };
 
     let http = reqwest::Client::builder()
@@ -86,14 +94,14 @@ pub fn build_state(config: Config) -> Arc<AppState> {
         "pytagshield state built"
     );
 
-    Arc::new(AppState {
+    Ok(Arc::new(AppState {
         config,
         pipeline,
         metrics,
         delivery_log,
         queues,
         started_at: Utc::now(),
-    })
+    }))
 }
 
 /// Build the HTTP router for a state value.

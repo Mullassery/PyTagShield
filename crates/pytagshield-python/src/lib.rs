@@ -180,14 +180,14 @@ struct PyPipeline {
 #[pymethods]
 impl PyPipeline {
     #[new]
-    fn new(config: &PyConfig) -> Self {
-        Self {
-            inner: Pipeline::new(
-                config.inner.clone(),
-                Arc::new(ConsentStore::new()),
-                Arc::new(Metrics::default()),
-            ),
-        }
+    fn new(config: &PyConfig) -> PyResult<Self> {
+        let inner = Pipeline::try_new(
+            config.inner.clone(),
+            Arc::new(ConsentStore::new()),
+            Arc::new(Metrics::default()),
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self { inner })
     }
 
     /// Process one ingest payload through the full pipeline
