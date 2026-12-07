@@ -1,0 +1,38 @@
+# Processing declaration (PyPrivacyCore format).
+#
+# This states what the software does with personal data as shipped. Values
+# starting with TODO are decisions for whoever deploys it: the controller, the
+# legitimate interests assessment, processors and transfer mechanisms. CI runs
+# `pyprivacycore validate privacy/`, which reports each TODO as a warning. A
+# deployment copies this file, fills the TODOs, defines the named retention
+# policies and runs `pyprivacycore validate --deployment`. A clean run means
+# the declaration is complete, not that the processing is lawful.
+
+processing_activities:
+  - id: pytagshield_event_collection
+    repository: PyTagShield
+    controller: "TODO(controller): who deploys PyTagShield"
+    description: >-
+      Server-side collection of website and app events. Each destination is
+      reached only for the consent purpose it declares; the event is minimized
+      (distinct_id pseudonymized, common PII properties dropped, client IP
+      cleared unless forward_ip is on) before it leaves. Events and consent
+      records are held in memory only. People erased through PyDSR are dropped.
+    data_categories: [online_identifier, behavioural, location, consent]
+    data_subject_categories: [website_visitors, app_users]
+    purposes: [analytics, advertising]
+    legal_basis: {type: consent}
+    sources: [PyTagManager, websites, apps]
+    destinations: [GA4, Meta Conversions API, PostHog, server-side GTM, PyCustomerHub, webhooks]
+    recipients: [Google, Meta, PostHog]
+    processors:
+      - {name: "TODO(controller): hosting provider", dpa_reference: "TODO(controller)"}
+    retention: {policy: pytagshield_in_memory}
+    international_transfers:
+      possible: true
+      destination: "TODO(controller): depends on the destinations configured"
+      mechanism: "TODO(controller)"
+    profiling: {enabled: false}
+    security:
+      pseudonymization: true
+      access_control: bearer token on ingest and consent writes
