@@ -46,11 +46,11 @@ jobs:
         run: |
           python -m venv .venv-pip
           .venv-pip/bin/python -m pip install . pytest
-          .venv-pip/bin/python -c "import pytagshield; assert pytagshield.__version__ == '0.3.0'"
+          .venv-pip/bin/python -c "import importlib.metadata as m, pytagshield; assert pytagshield.__version__ == m.version('pytagshield')"
       - name: Install with uv in a clean venv
         run: |
           uv venv --python ${{ matrix.python-version }} .venv-uv
           uv pip install --python .venv-uv/bin/python . pytest
-          .venv-uv/bin/python -c "import pytagshield; assert pytagshield.__version__ == '0.3.0'"
+          .venv-uv/bin/python -c "import importlib.metadata as m, pytagshield; assert pytagshield.__version__ == m.version('pytagshield')"
       - name: Run tests
         run: .venv-uv/bin/python -m pytest tests/ -v
