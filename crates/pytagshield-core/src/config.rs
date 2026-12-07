@@ -406,7 +406,7 @@ pub enum PchIdentityField {
 pub struct PyCustomerHubSettings {
     /// PyCustomerHub API base URL, e.g. `https://cdp.example.com`.
     pub url: String,
-    /// Write key mapped to a tenant by `PCH_HTTP_WRITE_KEYS`. A credential:
+    /// Write key mapped to a tenant by `PYCUSTOMERHUB_HTTP_WRITE_KEYS`. A credential:
     /// prefer environment substitution.
     pub write_key: String,
     #[serde(default)]

@@ -200,7 +200,7 @@ destinations:
     purpose: analytics
     pycustomerhub:
       url: https://cdp.example.com     # PyCustomerHub API base URL
-      write_key: "${PCH_WRITE_KEY}"    # a key from PCH_HTTP_WRITE_KEYS
+      write_key: "${PCH_WRITE_KEY}"    # a key from PYCUSTOMERHUB_HTTP_WRITE_KEYS
       identity_field: anonymous_id     # or user_id for un-pseudonymized customer ids
 ```
 
@@ -212,7 +212,8 @@ destinations:
 - The consent decision travels in `context.consent` (`pytagshield.consent.v1`).
   PyTagShield decides consent; PyCustomerHub records it.
 - PyCustomerHub's tracking source publishes to Kafka. Without a broker it answers
-  `500` and the delivery shows `failed` in `/api/v1/deliveries`.
+  `503`; PyTagShield retries with backoff and records `failed` in
+  `/api/v1/deliveries` once the retry budget is spent.
 
 ### Event ids and correlation
 
