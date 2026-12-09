@@ -29,7 +29,7 @@ fn map_error(py: Python<'_>, err: PipelineError) -> PyErr {
     match err {
         PipelineError::Validation(v) => {
             let pyerr = ValidationError::new_err(v.errors.join("; "));
-            let _ = pyerr.value_bound(py).setattr("errors", v.errors);
+            let _ = pyerr.value(py).setattr("errors", v.errors);
             pyerr
         }
         PipelineError::Config(msg) => ConfigError::new_err(msg),
@@ -94,28 +94,28 @@ fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 fn value_to_py<'py>(py: Python<'py>, v: &Value) -> Bound<'py, PyAny> {
     match v {
         Value::Null => py.None().into_bound(py),
-        Value::Bool(b) => b.into_py(py).into_bound(py),
+        Value::Bool(b) => pyo3::types::PyBool::new(py, *b).to_owned().into_any(),
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
-                i.into_py(py).into_bound(py)
+                i.into_pyobject(py).unwrap().into_any()
             } else if let Some(u) = n.as_u64() {
-                u.into_py(py).into_bound(py)
+                u.into_pyobject(py).unwrap().into_any()
             } else if let Some(f) = n.as_f64() {
-                f.into_py(py).into_bound(py)
+                f.into_pyobject(py).unwrap().into_any()
             } else {
                 py.None().into_bound(py)
             }
         }
-        Value::String(s) => s.into_py(py).into_bound(py),
+        Value::String(s) => s.into_pyobject(py).unwrap().into_any(),
         Value::Array(items) => {
-            let list = PyList::empty_bound(py);
+            let list = PyList::empty(py);
             for item in items {
                 let _ = list.append(value_to_py(py, item));
             }
             list.into_any()
         }
         Value::Object(map) => {
-            let dict = PyDict::new_bound(py);
+            let dict = PyDict::new(py);
             for (k, val) in map {
                 let _ = dict.set_item(k, value_to_py(py, val));
             }
@@ -124,7 +124,7 @@ fn value_to_py<'py>(py: Python<'py>, v: &Value) -> Bound<'py, PyAny> {
     }
 }
 
-#[pyclass(name = "Config", module = "pytagshield")]
+#[pyclass(name = "Config", module = "pytagshield", skip_from_py_object)]
 #[derive(Clone)]
 struct PyConfig {
     inner: Arc<Config>,
@@ -137,7 +137,7 @@ impl PyConfig {
     fn from_yaml(yaml: &str) -> PyResult<Self> {
         Config::from_yaml(yaml)
             .map(|c| Self { inner: Arc::new(c) })
-            .map_err(|e| Python::with_gil(|py| map_error(py, e)))
+            .map_err(|e| Python::attach(|py| map_error(py, e)))
     }
 
     /// Load a configuration from a file path.
@@ -145,7 +145,7 @@ impl PyConfig {
     fn from_path(path: &str) -> PyResult<Self> {
         Config::load(path)
             .map(|c| Self { inner: Arc::new(c) })
-            .map_err(|e| Python::with_gil(|py| map_error(py, e)))
+            .map_err(|e| Python::attach(|py| map_error(py, e)))
     }
 
     /// Purposes understood by this configuration.
@@ -203,7 +203,7 @@ impl PyPipeline {
         payload: Bound<'_, PyAny>,
         ip: Option<String>,
         user_agent: Option<String>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let raw = py_to_value(&payload)?;
         let context = EventContext {
             ip,
@@ -228,7 +228,7 @@ impl PyPipeline {
         py: Python<'_>,
         distinct_id: String,
         purposes: Bound<'_, PyAny>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let raw = py_to_value(&purposes)?;
         let obj = raw
             .as_object()
@@ -283,7 +283,7 @@ impl PyPipeline {
     /// Read stored consent for a distinct id. Returns None when absent
     /// or expired.
     #[pyo3(signature = (distinct_id,))]
-    fn get_consent(&self, py: Python<'_>, distinct_id: String) -> PyResult<Option<PyObject>> {
+    fn get_consent(&self, py: Python<'_>, distinct_id: String) -> PyResult<Option<Py<PyAny>>> {
         let found = self.inner.consent_store().get(
             distinct_id.trim(),
             chrono::Utc::now(),
@@ -304,7 +304,7 @@ impl PyPipeline {
     /// "duplicate" | "stale", "consent_revision": <held revision>}`. A stale
     /// record (older, or same revision with other content) is not applied.
     #[pyo3(signature = (record,))]
-    fn put_consent_record(&self, py: Python<'_>, record: Bound<'_, PyAny>) -> PyResult<PyObject> {
+    fn put_consent_record(&self, py: Python<'_>, record: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         if self.inner.config().consent.mode != pytagshield_core::config::ConsentMode::Canonical {
             return Err(PyValueError::new_err(
                 "consent records need consent.mode: canonical",
@@ -344,7 +344,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyConfig>()?;
     m.add_class::<PyPipeline>()?;
     let py = m.py();
-    m.add("ValidationError", py.get_type_bound::<ValidationError>())?;
-    m.add("ConfigError", py.get_type_bound::<ConfigError>())?;
+    m.add("ValidationError", py.get_type::<ValidationError>())?;
+    m.add("ConfigError", py.get_type::<ConfigError>())?;
     Ok(())
 }
