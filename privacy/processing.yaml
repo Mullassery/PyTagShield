@@ -36,3 +36,4 @@ processing_activities:
     security:
       pseudonymization: true
       access_control: bearer token on ingest and consent writes
+      encryption_at_rest: "not applicable: events are held in a bounded in-memory buffer and forwarded; nothing is written to disk"
