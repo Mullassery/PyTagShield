@@ -1,6 +1,6 @@
 # Production Readiness Assessment: PyTagShield
 
-**Repository:** /Users/georgimullassery/Desktop/Projects/PyTagShield
+**Repository:** https://github.com/Mullassery/PyTagShield
 **Assessment Date:** 2026-10-27T06:21:19Z
 **Assessment Type:** Read-only audit (no source code modifications)
 
