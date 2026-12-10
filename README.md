@@ -241,7 +241,7 @@ Outbound webhook events carry the versioned `pytagshield.consent.v1` block:
 granted purposes (`consent`), the full decision map (`consent_decisions`), and
 provenance (`consent_source`: `event`, `stored`, or `default`). Consent attaches
 to events, never to CRM records; see
-[docs/squid-consent-contract.md](docs/squid-consent-contract.md).
+[docs/squid-crm-consent-contract.md](docs/squid-crm-consent-contract.md).
 
 ### Erasure (PyDSR)
 

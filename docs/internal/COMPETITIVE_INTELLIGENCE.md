@@ -61,4 +61,4 @@ Klaro (https://github.com/kiprotect/klaro, BSD-3-Clause) was reviewed as a hint 
 - https://github.com/AmauriC/tarteaucitron.js (MIT, Consent Mode v2, commit feed 2026-10-15, accessed 2026-10-24)
 - https://github.com/elbwalker/walkerOS (MIT, consent-native collector, pushed 2026-10-23, accessed 2026-10-24)
 - https://github.com/kiprotect/klaro (BSD-3-Clause, last commit 2025-03-27, accessed 2026-10-24)
-- Repo files inspected: `README.md`, `Cargo.toml`, `docs/squid-consent-contract.md`, `crates/pytagshield-core/src/consent.rs`, `crates/pytagshield-core/src/minimize.rs`
+- Repo files inspected: `README.md`, `Cargo.toml`, `docs/squid-crm-consent-contract.md`, `crates/pytagshield-core/src/consent.rs`, `crates/pytagshield-core/src/minimize.rs`

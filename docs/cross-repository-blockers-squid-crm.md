@@ -11,9 +11,9 @@ Reference pin: `twentyhq/twenty@08a0e5f1ee2e7db7c1e6ef3aeec9bcef731f4e98`
 ## 1. The blocker
 
 **Status:** RESOLVED IN WORKING TREE (server + contract verified locally) —
-Consent decisions attach to **events**, not Squid records. The server binary is
+Consent decisions attach to **events**, not Squid-CRM records. The server binary is
 now runnable, and outbound events carry a versioned `pytagshield.consent.v1`
-block. Live Squid verification remains outstanding.
+block. Live Squid-CRM verification remains outstanding.
 
 ## 2. The two sides
 
@@ -28,18 +28,18 @@ block. Live Squid verification remains outstanding.
 
 ## 3. Agreed contract (PyTagShield side)
 
-1. **Consent attachment point.** Decided: **events only**. Squid records do not
+1. **Consent attachment point.** Decided: **events only**. Squid-CRM records do not
    carry consent columns. A deployment may store an opaque decision/event
    reference in a custom object, but never a boolean grant.
 2. **Consent schema.** Implemented as `pytagshield.consent.v1` on outbound
    events: `consent` (granted), `consent_decisions` (full boolean map), and
    `consent_source` (`event|stored|default`).
 3. **PII minimization.** PyTagShield policy decides what survives before
-   egress. Squid must not widen that allowlist or re-introduce dropped fields.
-4. **Consent authority boundary.** PyTagShield is the decision point. Squid
+   egress. Squid-CRM must not widen that allowlist or re-introduce dropped fields.
+4. **Consent authority boundary.** PyTagShield is the decision point. Squid-CRM
    only receives data after that gate passes and must not infer consent from a
    missing field.
-5. **Event routing.** A Squid webhook entering PyTagShield is an input, not a
+5. **Event routing.** A Squid-CRM webhook entering PyTagShield is an input, not a
    consent decision. PyTagShield re-resolves consent from event/stored/default
    before forwarding to any destination.
 
@@ -61,20 +61,20 @@ block. Live Squid verification remains outstanding.
 **Squid-CRM:**
 - Webhook envelope v1 has no consent decisions and no field-level PII
   minimization metadata. Documented as a known gap.
-- Squid does not decide consent; PyTagShield or another consent authority must
-  gate what is sent to Squid or emitted onward.
+- Squid-CRM does not decide consent; PyTagShield or another consent authority must
+  gate what is sent to Squid-CRM or emitted onward.
 
 ## 5. Owner of next move
 
 **PyTagShield:** implemented the event-only consent contract and the runnable
-server. See `docs/squid-consent-contract.md`. **Squid-CRM:** no consent columns
+server. See `docs/squid-crm-consent-contract.md`. **Squid-CRM:** no consent columns
 or consent authority are required; live ingestion verification remains.
 
 ## 6. Related blockers
 
-- **PyReverseETL + Squid:** activation payload + idempotency header — gates
+- **PyReverseETL + Squid-CRM:** activation payload + idempotency header — gates
   warehouse→CRM activation (independent of consent).
-- **PyCustomerHub + Squid:** shared event-schema contract — gates Squid webhook
+- **PyCustomerHub + Squid-CRM:** shared event-schema contract — gates Squid-CRM webhook
   delivery to the CDP.
-- **ClusterAudienceKit / PyTagManager + Squid:** custom-object schemas — gates
-  audience/finding writes to Squid custom objects.
+- **ClusterAudienceKit / PyTagManager + Squid-CRM:** custom-object schemas — gates
+  audience/finding writes to Squid-CRM custom objects.

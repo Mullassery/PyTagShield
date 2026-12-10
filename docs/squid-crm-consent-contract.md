@@ -5,21 +5,21 @@ verification remains outstanding.
 
 ## Decision
 
-Consent decisions attach to **events**, not to Squid CRM records.
+Consent decisions attach to **events**, not to Squid-CRM records.
 
-PyTagShield is the consent authority. Squid is a system of record for CRM
+PyTagShield is the consent authority. Squid-CRM is a system of record for CRM
 data; it must not adjudicate consent or emit a boolean "consented" field as if
 it were the authority.
 
 This means:
 
 - Every PyTagShield-approved outbound event carries a versioned consent block.
-- Squid record payloads do not need consent fields, and PyTagShield must never
+- Squid-CRM record payloads do not need consent fields, and PyTagShield must never
   invent one.
 - If a deployment needs to associate a record with a decision, it may store an
   opaque decision/event reference in a custom object. It must not promote that
   reference into a consent grant.
-- If Squid emits a webhook into PyTagShield, that envelope is an input, not a
+- If Squid-CRM emits a webhook into PyTagShield, that envelope is an input, not a
   consent decision. PyTagShield resolves consent from the event payload, its
   stored consent, or the configured default, in that order.
 
@@ -68,11 +68,11 @@ boolean is explicit.
 
 1. PyTagShield resolves consent before any destination dispatch.
 2. A destination is skipped when its required purpose is denied.
-3. Squid only receives data after that gate has passed.
-4. Squid must not treat a missing consent field as consent, and must not
+3. Squid-CRM only receives data after that gate has passed.
+4. Squid-CRM must not treat a missing consent field as consent, and must not
    re-grant consent based on its own configuration.
 5. Downstream systems should consume the event consent block directly rather
-   than asking Squid to reconstruct it.
+   than asking Squid-CRM to reconstruct it.
 
 ## Server contract
 
@@ -91,8 +91,8 @@ shuts down gracefully on SIGINT/SIGTERM.
 
 ## Remaining work
 
-- Live end-to-end verification with a real Squid workspace.
-- If PyTagShield later writes records directly to Squid, that adapter must
+- Live end-to-end verification with a real Squid-CRM workspace.
+- If PyTagShield later writes records directly to Squid-CRM, that adapter must
   forward only approved fields and must not add consent columns.
 - Persistent consent storage (Redis/Postgres) remains a PyTagShield roadmap
   item; the current store is bounded in-memory.

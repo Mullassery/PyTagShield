@@ -83,7 +83,7 @@ pub fn build(
                 settings, event, consent,
             )))
         }
-        DestinationType::Pycustomerhub => {
+        DestinationType::PyCustomerHub => {
             let settings = dest.pycustomerhub.as_ref().ok_or_else(|| {
                 format!(
                     "destination '{}': missing pycustomerhub settings",

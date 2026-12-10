@@ -416,8 +416,10 @@ pub enum DestinationType {
     Meta,
     Sgtm,
     Webhook,
-    /// PyCustomerHub's Segment-compatible `/v1/track` HTTP source.
-    Pycustomerhub,
+    /// PyCustomerHub's Segment-compatible `/v1/track` HTTP source. Configured
+    /// as `type = "pycustomerhub"` (the package name).
+    #[serde(rename = "pycustomerhub")]
+    PyCustomerHub,
     Log,
 }
 
@@ -978,7 +980,7 @@ impl Config {
                         ));
                     }
                 }
-                DestinationType::Pycustomerhub => {
+                DestinationType::PyCustomerHub => {
                     let Some(pch) = &d.pycustomerhub else {
                         return err(format!(
                             "destination '{}': type 'pycustomerhub' requires a 'pycustomerhub' block",
