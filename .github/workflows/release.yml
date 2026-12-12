@@ -124,7 +124,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: dist-*
@@ -159,7 +159,7 @@ jobs:
           else
             echo "::warning::Not publishing: add a PYPI_API_TOKEN secret, or configure a PyPI trusted publisher (workflow release.yml, environment pypi) and set PYPI_TRUSTED_PUBLISHING=true."
           fi
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: steps.gate.outputs.ok == 'true'
         with:
           path: dist
@@ -178,7 +178,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: dist-*
