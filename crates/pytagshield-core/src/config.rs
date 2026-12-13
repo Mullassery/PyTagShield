@@ -4,6 +4,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::PipelineError;
+pub use crate::policy::PolicyConfig;
 
 /// Top-level configuration for a PyTagShield instance.
 ///
@@ -33,6 +34,19 @@ pub struct Config {
     /// PyDSR erasure registry checked at collection. Off when omitted.
     #[serde(default)]
     pub erasure: Option<ErasureConfig>,
+    /// Policy-as-code: version, environment, enforcement mode, load-time
+    /// lint gate and payload inspection rules.
+    #[serde(default)]
+    pub policy: PolicyConfig,
+    /// Short SHA-256 of the configuration text (before `${VAR}`
+    /// substitution, so it never encodes secrets). Set by `from_yaml`.
+    #[serde(skip)]
+    pub fingerprint: String,
+    /// Paths whose values came from `${VAR}` substitution, e.g.
+    /// `destinations[0].ga4.api_secret`. Lint uses this to tell inline
+    /// credentials from referenced ones.
+    #[serde(skip)]
+    pub env_paths: Vec<String>,
 }
 
 /// Where the PyDSR erasure registry lives and which event fields carry
@@ -164,6 +178,20 @@ pub enum DefaultPolicy {
     Allow,
 }
 
+/// What consent carried on an event may do in legacy mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventConsent {
+    /// With no stored consent, event values apply (grant or deny). The
+    /// historical behaviour; lint reports it.
+    #[default]
+    Grant,
+    /// Event values can only withdraw. A grant must come from stored
+    /// consent (`POST /api/v1/consent`) or the default policy, so a client
+    /// or an early inline snippet cannot grant itself a purpose.
+    NarrowOnly,
+}
+
 /// How consent is held and evaluated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -201,6 +229,10 @@ pub struct ConsentConfig {
     /// Fail-closed (`deny`) unless explicitly granted.
     #[serde(default)]
     pub default_policy: DefaultPolicy,
+    /// Legacy mode: whether event-carried consent may grant (`grant`) or
+    /// only withdraw (`narrow_only`).
+    #[serde(default)]
+    pub event_consent: EventConsent,
     #[serde(default = "default_consent_ttl")]
     pub store_ttl_secs: u64,
     #[serde(default = "default_consent_store_max")]
@@ -229,6 +261,7 @@ impl Default for ConsentConfig {
             current_policy_version: None,
             max_record_age_secs: None,
             default_policy: DefaultPolicy::Deny,
+            event_consent: EventConsent::Grant,
             store_ttl_secs: default_consent_ttl(),
             store_max_entries: default_consent_store_max(),
         }
@@ -709,12 +742,47 @@ impl Config {
         Self::from_yaml(&raw)
     }
 
-    /// Parse and validate configuration from YAML text.
+    /// Load and validate a configuration file without the policy lint
+    /// gate (for `--check`, which reports findings instead of failing).
+    pub fn load_ungated(path: impl AsRef<Path>) -> Result<Self, PipelineError> {
+        let path = path.as_ref();
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| PipelineError::Config(format!("cannot read {}: {e}", path.display())))?;
+        Self::from_yaml_ungated(&raw)
+    }
+
+    /// Parse and validate configuration from YAML text, then apply the
+    /// policy lint gate (`policy.fail_on`; `high` by default in prod).
     pub fn from_yaml(raw: &str) -> Result<Self, PipelineError> {
-        let config: Config = serde_yaml::from_str(raw)
-            .map_err(|e| PipelineError::Config(format!("invalid configuration: {e}")))?;
+        let config = Self::from_yaml_ungated(raw)?;
+        if let Some(threshold) = config.policy.gate_threshold() {
+            crate::lint::gate(&crate::lint::lint(&config), threshold)?;
+        }
+        Ok(config)
+    }
+
+    /// Parse, substitute `${VAR}` references and validate, without the
+    /// lint gate.
+    pub fn from_yaml_ungated(raw: &str) -> Result<Self, PipelineError> {
+        let invalid =
+            |e: serde_yaml::Error| PipelineError::Config(format!("invalid configuration: {e}"));
+        let mut env_paths = Vec::new();
+        let mut config: Config = if raw.contains("${") {
+            let mut value: serde_yaml::Value = serde_yaml::from_str(raw).map_err(invalid)?;
+            substitute_env(&mut value, String::new(), &mut env_paths)?;
+            serde_yaml::from_value(value).map_err(invalid)?
+        } else {
+            serde_yaml::from_str(raw).map_err(invalid)?
+        };
+        config.fingerprint = crate::policy::fingerprint(&[raw]);
+        config.env_paths = env_paths;
         config.validate()?;
         Ok(config)
+    }
+
+    /// Static policy findings for this configuration.
+    pub fn lint(&self) -> Vec<crate::policy::Finding> {
+        crate::lint::lint(self)
     }
 
     /// Validate cross-field invariants. Called on load so a broken
@@ -733,6 +801,37 @@ impl Config {
         }
         if self.ingest.max_properties_per_event == 0 {
             return err("ingest.max_properties_per_event must be > 0".into());
+        }
+
+        let inspection = &self.policy.inspection;
+        for rule in &inspection.block_on {
+            if !crate::policy::INSPECTION_RULES.contains(&rule.as_str()) {
+                return err(format!(
+                    "policy.inspection.block_on: unknown rule '{rule}' (known: {})",
+                    crate::policy::INSPECTION_RULES.join(", ")
+                ));
+            }
+        }
+        if inspection.max_findings == 0 {
+            return err("policy.inspection.max_findings must be > 0".into());
+        }
+        if inspection
+            .exempt_paths
+            .iter()
+            .any(|p| p.trim().is_empty() || p.trim() == "*")
+        {
+            return err(
+                "policy.inspection.exempt_paths: empty or '*' would exempt everything; turn rules off explicitly instead"
+                    .into(),
+            );
+        }
+        if self
+            .policy
+            .version
+            .as_deref()
+            .is_some_and(|v| v.trim().is_empty())
+        {
+            return err("policy.version must not be empty when set".into());
         }
 
         if let Some(erasure) = &self.erasure {
@@ -1076,6 +1175,95 @@ impl Config {
     }
 }
 
+/// Replace `${NAME}` / `${NAME:-default}` in every string scalar with the
+/// environment value, recording the dotted path of each substituted value.
+/// `$${` is a literal `${`. A referenced variable that is unset and has no
+/// default fails the load: a missing secret must not start a server with an
+/// empty credential.
+fn substitute_env(
+    value: &mut serde_yaml::Value,
+    path: String,
+    seen: &mut Vec<String>,
+) -> Result<(), PipelineError> {
+    match value {
+        serde_yaml::Value::String(s) if s.contains("${") => {
+            *s = expand_env(s, &path)?;
+            seen.push(path);
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for (i, item) in items.iter_mut().enumerate() {
+                substitute_env(item, format!("{path}[{i}]"), seen)?;
+            }
+        }
+        serde_yaml::Value::Mapping(map) => {
+            for (k, v) in map.iter_mut() {
+                let key = match k {
+                    serde_yaml::Value::String(s) => s.clone(),
+                    other => serde_yaml::to_string(other)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned(),
+                };
+                let child = if path.is_empty() {
+                    key
+                } else {
+                    format!("{path}.{key}")
+                };
+                substitute_env(v, child, seen)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn expand_env(s: &str, path: &str) -> Result<String, PipelineError> {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find("${") {
+        if pos > 0 && rest.as_bytes()[pos - 1] == b'$' {
+            out.push_str(&rest[..pos - 1]);
+            out.push_str("${");
+            rest = &rest[pos + 2..];
+            continue;
+        }
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 2..];
+        let Some(end) = after.find('}') else {
+            return Err(PipelineError::Config(format!(
+                "{path}: unterminated ${{ in configuration value"
+            )));
+        };
+        let expr = &after[..end];
+        let (name, default) = match expr.split_once(":-") {
+            Some((n, d)) => (n, Some(d)),
+            None => (expr, None),
+        };
+        let valid = name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            return Err(PipelineError::Config(format!(
+                "{path}: invalid environment reference ${{{expr}}}"
+            )));
+        }
+        match (std::env::var(name), default) {
+            (Ok(v), _) if !v.is_empty() => out.push_str(&v),
+            (_, Some(d)) => out.push_str(d),
+            _ => {
+                return Err(PipelineError::Config(format!(
+                    "{path}: environment variable {name} is not set"
+                )))
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1337,5 +1525,100 @@ attribution:
         assert!(cfg.attribution.preserve_click_ids);
         assert!(cfg.attribution.require_consent);
         assert_eq!(cfg.attribution.click_id_keys, vec!["gclid", "my_id"]);
+    }
+
+    #[test]
+    fn substitutes_env_references_and_records_paths() {
+        std::env::set_var("PTS_UNIT_SALT", "salt-from-env-0123456789");
+        std::env::set_var("PTS_UNIT_SECRET", "ga4-secret");
+        let yaml = r#"
+minimization:
+  pseudonymize_salt: "${PTS_UNIT_SALT}"
+destinations:
+  - name: g
+    type: ga4
+    purpose: analytics
+    ga4:
+      measurement_id: "G-1"
+      api_secret: "${PTS_UNIT_SECRET}"
+      host: "${PTS_UNIT_UNSET_HOST:-https://www.google-analytics.com}"
+"#;
+        let cfg = Config::from_yaml(yaml).expect("substituted config loads");
+        assert_eq!(
+            cfg.minimization.pseudonymize_salt,
+            "salt-from-env-0123456789"
+        );
+        assert_eq!(
+            cfg.destinations[0].ga4.as_ref().unwrap().api_secret,
+            "ga4-secret"
+        );
+        assert_eq!(
+            cfg.destinations[0].ga4.as_ref().unwrap().host,
+            "https://www.google-analytics.com"
+        );
+        assert!(cfg
+            .env_paths
+            .contains(&"destinations[0].ga4.api_secret".to_string()));
+        assert!(cfg
+            .env_paths
+            .contains(&"minimization.pseudonymize_salt".to_string()));
+        // The fingerprint is over the unsubstituted text.
+        assert_eq!(cfg.fingerprint, crate::policy::fingerprint(&[yaml]));
+    }
+
+    #[test]
+    fn missing_env_reference_fails_load() {
+        let err = Config::from_yaml(
+            "minimization:\n  pseudonymize_salt: \"${PTS_UNIT_DEFINITELY_UNSET}\"\n",
+        )
+        .expect_err("unset variable must fail");
+        assert!(err.to_string().contains("PTS_UNIT_DEFINITELY_UNSET"));
+        assert!(err.to_string().contains("minimization.pseudonymize_salt"));
+    }
+
+    #[test]
+    fn dollar_dollar_escapes_a_literal_reference() {
+        assert_eq!(expand_env("a$${B}c", "p").unwrap(), "a${B}c");
+        assert!(expand_env("${bad-name}", "p").is_err());
+        assert!(expand_env("${OPEN", "p").is_err());
+    }
+
+    #[test]
+    fn policy_block_parses_and_validates() {
+        let cfg = Config::from_yaml(
+            r#"
+minimization:
+  pseudonymize_salt: "s-0123456789abcdef"
+policy:
+  version: "2026-12-13"
+  environment: staging
+  mode: audit
+  inspection:
+    rules:
+      phone: enforce
+      sensitive_key: "off"
+    block_on: [pii.card_number]
+    exempt_paths: ["properties.support_*"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.policy.mode, crate::policy::PolicyMode::Observe);
+        assert_eq!(
+            cfg.policy.environment,
+            Some(crate::policy::Environment::Staging)
+        );
+        assert_eq!(
+            cfg.policy.inspection.rules.sensitive_key,
+            crate::policy::RuleMode::Off
+        );
+        for bad in [
+            "policy:\n  inspection:\n    exempt_paths: [\"*\"]\n",
+            "policy:\n  inspection:\n    max_findings: 0\n",
+            "policy:\n  version: \"  \"\n",
+            "policy:\n  inspection:\n    rules:\n      fax: enforce\n",
+        ] {
+            let yaml = format!("minimization:\n  pseudonymize_salt: \"s\"\n{bad}");
+            assert!(Config::from_yaml(&yaml).is_err(), "{bad}");
+        }
     }
 }

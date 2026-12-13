@@ -1,0 +1,267 @@
+{
+  "version": 1,
+  "description": "Golden vectors for payload inspection (runtime) and policy lint (static). Each runtime case lists the exact findings as [rule, action, location]; change a vector only together with a deliberate behaviour change.",
+  "base_config": "minimization:\n  pseudonymize_salt: \"fixture-salt-0123456789\"\ndestinations:\n  - name: ph\n    type: posthog\n    purpose: analytics\n    posthog:\n      api_key: \"phc_test\"\nroutes:\n  - name: all\n    destinations: [ph]\n",
+  "runtime": [
+    {
+      "name": "clean_page_view",
+      "event": {"event": "page_view", "properties": {"url": "/pricing", "plan": "pro", "value": 12.5}},
+      "expect": {"verdict": "allow", "status": "accepted", "destinations": ["ph"], "findings": []}
+    },
+    {
+      "name": "nested_pii_object",
+      "event": {"event": "signup", "properties": {"user": {"email": "jane@shop.test", "plan": "pro"}}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [["pii.nested_key", "dropped", "properties.user.email"]],
+        "absent": ["jane@shop.test"], "present": ["\"plan\":\"pro\""]
+      }
+    },
+    {
+      "name": "array_of_objects_pii",
+      "event": {"event": "purchase", "properties": {"items": [{"sku": "A1"}, {"sku": "B2", "phone": "+14155550100"}]}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [["pii.nested_key", "dropped", "properties.items[1].phone"]],
+        "absent": ["4155550100"], "present": ["B2"]
+      }
+    },
+    {
+      "name": "deep_drop_listed_key_any_case",
+      "event": {"event": "checkout", "properties": {"checkout": {"billing": {"Email": "x@y.co", "city": "Pune"}}}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [["pii.nested_key", "dropped", "properties.checkout.billing.Email"]],
+        "absent": ["x@y.co"], "present": ["Pune"]
+      }
+    },
+    {
+      "name": "email_in_url_query",
+      "event": {"event": "page_view", "properties": {"url": "https://shop.test/reset?email=jane@shop.test&utm_source=mail"}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [
+          ["secret.query_param", "redacted", "properties.url"],
+          ["pii.email", "redacted", "properties.url"]
+        ],
+        "absent": ["jane@shop.test"], "present": ["https://shop.test/reset?email=[redacted]&utm_source=mail"]
+      }
+    },
+    {
+      "name": "percent_encoded_email_in_referrer",
+      "event": {"event": "page_view", "properties": {"referrer": "https://news.test/?ref=jane%40shop.test"}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [["pii.email", "redacted", "properties.referrer"]],
+        "absent": ["jane"], "present": ["https://news.test/?ref=[redacted:email]"]
+      }
+    },
+    {
+      "name": "redirect_chain_pixel_with_encoded_token",
+      "event": {"event": "ad_click", "properties": {"landing": "https://ad.test/r?u=https%3A%2F%2Fshop.test%2Fcb%3Faccess_token%3Dabc123%26x%3D1"}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [["secret.query_param", "redacted", "properties.landing"]],
+        "absent": ["abc123"], "present": ["access_token=[redacted]&x=1"]
+      }
+    },
+    {
+      "name": "jwt_in_custom_property",
+      "event": {"event": "debug", "properties": {"debug_ctx": {"session": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"}}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [["secret.jwt", "redacted", "properties.debug_ctx.session"]],
+        "absent": ["eyJhbGciOiJIUzI1NiJ9"], "present": ["[redacted:jwt]"]
+      }
+    },
+    {
+      "name": "captured_authorization_header",
+      "event": {"event": "api_call", "properties": {"headers": {"authorization": "Bearer abcdefghijklmnopqrstuvwxyz012345"}}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [
+          ["pii.sensitive_key", "observed", "properties.headers.authorization"],
+          ["secret.bearer_token", "redacted", "properties.headers.authorization"]
+        ],
+        "absent": ["abcdefghijklmnop"], "present": ["Bearer [redacted:credential]"]
+      }
+    },
+    {
+      "name": "card_number_blocks_event_when_listed",
+      "config_extra": "policy:\n  inspection:\n    block_on: [pii.card_number]\n",
+      "event": {"event": "checkout", "properties": {"note": "card 4111 1111 1111 1111"}},
+      "expect": {
+        "verdict": "block", "status": "blocked", "destinations": [],
+        "findings": [["pii.card_number", "blocked", "properties.note"]],
+        "absent": ["4111 1111"]
+      }
+    },
+    {
+      "name": "card_number_redacted_by_default",
+      "event": {"event": "checkout", "properties": {"note": "card 5555-5555-5555-4444 exp 12/29"}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [["pii.card_number", "redacted", "properties.note"]],
+        "absent": ["5555-5555"], "present": ["card [redacted:card_number] exp 12/29"]
+      }
+    },
+    {
+      "name": "global_observe_mode_is_a_dry_run",
+      "config_extra": "policy:\n  mode: observe\n",
+      "event": {"event": "page_view", "properties": {"url": "/reset?email=jane@shop.test"}},
+      "expect": {
+        "verdict": "warn", "status": "accepted", "destinations": ["ph"],
+        "findings": [
+          ["secret.query_param", "observed", "properties.url"],
+          ["pii.email", "observed", "properties.url"]
+        ],
+        "present": ["jane@shop.test"]
+      }
+    },
+    {
+      "name": "observe_mode_never_relaxes_drop_list",
+      "config_extra": "policy:\n  mode: observe\n",
+      "event": {"event": "signup", "properties": {"email": "jane@shop.test", "plan": "pro"}},
+      "expect": {"verdict": "allow", "status": "accepted", "destinations": ["ph"], "findings": [], "absent": ["jane@shop.test"]}
+    },
+    {
+      "name": "exempt_path_beats_detectors",
+      "config_extra": "policy:\n  inspection:\n    exempt_paths: [\"properties.support_email\"]\n",
+      "event": {"event": "page_view", "properties": {"support_email": "help@shop.test"}},
+      "expect": {"verdict": "allow", "status": "accepted", "destinations": ["ph"], "findings": [], "present": ["help@shop.test"]}
+    },
+    {
+      "name": "allowlisted_key_skips_sensitive_key_rule",
+      "config": "minimization:\n  pseudonymize_salt: \"fixture-salt-0123456789\"\n  allowlist_properties: [email_opened, page]\ndestinations:\n  - name: ph\n    type: posthog\n    purpose: analytics\n    posthog:\n      api_key: \"phc_test\"\nroutes:\n  - name: all\n    destinations: [ph]\n",
+      "event": {"event": "email_open", "properties": {"email_opened": true, "page": "/inbox", "other": 1}},
+      "expect": {"verdict": "allow", "status": "accepted", "destinations": ["ph"], "findings": [], "present": ["email_opened"]}
+    },
+    {
+      "name": "fuzzy_sensitive_key_observed_not_dropped",
+      "event": {"event": "signup", "properties": {"customerEmail": "c0ffee"}},
+      "expect": {
+        "verdict": "warn", "status": "accepted", "destinations": ["ph"],
+        "findings": [["pii.sensitive_key", "observed", "properties.customerEmail"]],
+        "present": ["customerEmail"]
+      }
+    },
+    {
+      "name": "fuzzy_sensitive_key_enforced_drops",
+      "config_extra": "policy:\n  inspection:\n    rules:\n      sensitive_key: enforce\n",
+      "event": {"event": "signup", "properties": {"customerEmail": "c0ffee", "plan": "pro"}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [["pii.sensitive_key", "dropped", "properties.customerEmail"]],
+        "absent": ["customerEmail"], "present": ["plan"]
+      }
+    },
+    {
+      "name": "email_in_event_name",
+      "event": {"event": "signup:jane@shop.test", "properties": {}},
+      "expect": {
+        "verdict": "redact", "status": "accepted", "destinations": ["ph"],
+        "findings": [["pii.email", "redacted", "event"]],
+        "absent": ["jane@"], "present": ["signup:[redacted:email]"]
+      }
+    },
+    {
+      "name": "undeclared_consent_purpose_reported",
+      "event": {"event": "page_view", "consent": {"analytics": true, "ads": true}, "properties": {}},
+      "expect": {
+        "verdict": "warn", "status": "accepted", "destinations": ["ph"],
+        "findings": [["consent.undeclared_purpose", "reported", "consent.ads"]]
+      }
+    },
+    {
+      "name": "narrow_only_event_consent_cannot_grant",
+      "config_extra": "consent:\n  event_consent: narrow_only\n",
+      "event": {"event": "page_view", "properties": {}},
+      "expect": {"verdict": "allow", "status": "accepted", "destinations": [], "findings": []}
+    },
+    {
+      "name": "false_positive_guards",
+      "event": {"event": "page_view", "properties": {"ts": "1768488000000", "order_id": "4111111111111111A", "pkg": "lib@1.2.3", "handle": "@shop", "range": "1234-5678", "contact_local": "415 555 0100", "short": "Bearer abc"}},
+      "expect": {"verdict": "allow", "status": "accepted", "destinations": ["ph"], "findings": []}
+    },
+    {
+      "name": "rule_off_disables_detection",
+      "config_extra": "policy:\n  inspection:\n    rules:\n      email: \"off\"\n",
+      "event": {"event": "page_view", "properties": {"note": "mail jane@shop.test"}},
+      "expect": {"verdict": "allow", "status": "accepted", "destinations": ["ph"], "findings": [], "present": ["jane@shop.test"]}
+    },
+    {
+      "name": "phone_observed_by_default",
+      "event": {"event": "lead", "properties": {"note": "call +44 20 7946 0958"}},
+      "expect": {
+        "verdict": "warn", "status": "accepted", "destinations": ["ph"],
+        "findings": [["pii.phone", "observed", "properties.note"]],
+        "present": ["+44 20 7946 0958"]
+      }
+    }
+  ],
+  "lint": [
+    {
+      "name": "hardened_prod_config_is_clean",
+      "config": "server:\n  listen: \"0.0.0.0:8080\"\ningest:\n  token: \"${PTS_FIXTURE_TOKEN:-fixture-token}\"\nconsent:\n  event_consent: narrow_only\nminimization:\n  pseudonymize_salt: \"${PTS_FIXTURE_SALT:-q8V2m0Lx7RkZp4Tn}\"\ndestinations:\n  - name: ph\n    type: posthog\n    purpose: analytics\n    posthog:\n      api_key: \"phc_test\"\nroutes:\n  - name: all\n    destinations: [ph]\npolicy:\n  version: \"2026-12-13\"\n  environment: prod\n",
+      "expect": {"load_fails": false, "rules_exact": []}
+    },
+    {
+      "name": "default_prod_config_fails_the_gate",
+      "config": "server:\n  listen: \"0.0.0.0:8080\"\nminimization:\n  pseudonymize_salt: \"change-me\"\ndestinations:\n  - name: ph\n    type: posthog\n    purpose: analytics\n    posthog:\n      api_key: \"phc_test\"\nroutes:\n  - name: all\n    destinations: [ph]\npolicy:\n  environment: prod\n",
+      "expect": {
+        "load_fails": true,
+        "rules_include": ["ingest.unauthenticated_public_bind", "consent.event_can_grant", "minimization.weak_salt", "policy.unversioned"]
+      }
+    },
+    {
+      "name": "same_config_loads_outside_prod",
+      "config": "server:\n  listen: \"0.0.0.0:8080\"\nminimization:\n  pseudonymize_salt: \"change-me\"\ndestinations:\n  - name: ph\n    type: posthog\n    purpose: analytics\n    posthog:\n      api_key: \"phc_test\"\nroutes:\n  - name: all\n    destinations: [ph]\n",
+      "expect": {"load_fails": false, "rules_include": ["ingest.unauthenticated_public_bind", "consent.event_can_grant", "minimization.weak_salt"]}
+    },
+    {
+      "name": "destination_without_purpose",
+      "config": "minimization:\n  pseudonymize_salt: \"q8V2m0Lx7RkZp4Tn\"\ndestinations:\n  - name: hook\n    type: webhook\n    webhook:\n      url: \"https://hooks.test/in\"\n  - name: local\n    type: log\nroutes:\n  - name: all\n    destinations: [hook, local]\n",
+      "expect": {"load_fails": false, "rules_include": ["consent.destination_without_purpose"], "locations_include": ["destinations[hook]"], "locations_exclude": ["destinations[local]"]}
+    },
+    {
+      "name": "rename_evades_drop_list",
+      "config": "minimization:\n  pseudonymize_salt: \"q8V2m0Lx7RkZp4Tn\"\ntransforms:\n  - actions:\n      - action: rename\n        from: email\n        to: contact\n      - action: rename\n        from: url\n        to: page_url\n",
+      "expect": {"load_fails": false, "rules_include": ["transform.rename_evades_drop"], "locations_include": ["transforms[0].actions[0]"], "locations_exclude": ["transforms[0].actions[1]"]}
+    },
+    {
+      "name": "set_writes_pii_literal",
+      "config": "minimization:\n  pseudonymize_salt: \"q8V2m0Lx7RkZp4Tn\"\ntransforms:\n  - actions:\n      - action: set\n        key: owner\n        value: \"ops@shop.test\"\n",
+      "expect": {"load_fails": false, "rules_include": ["transform.set_pii_literal"]}
+    },
+    {
+      "name": "plaintext_destination_except_loopback",
+      "config": "minimization:\n  pseudonymize_salt: \"q8V2m0Lx7RkZp4Tn\"\ndestinations:\n  - name: remote\n    type: webhook\n    purpose: analytics\n    webhook:\n      url: \"http://hooks.test/in\"\n  - name: sidecar\n    type: webhook\n    purpose: analytics\n    webhook:\n      url: \"http://127.0.0.1:9000/in\"\nroutes:\n  - name: all\n    destinations: [remote, sidecar]\n",
+      "expect": {"load_fails": false, "rules_include": ["transport.plaintext_destination"], "locations_include": ["destinations[remote].webhook.url"], "locations_exclude": ["destinations[sidecar].webhook.url"]}
+    },
+    {
+      "name": "debug_settings_in_prod",
+      "config": "ingest:\n  token: \"t\"\nconsent:\n  event_consent: narrow_only\nminimization:\n  pseudonymize_salt: \"q8V2m0Lx7RkZp4Tn\"\ndestinations:\n  - name: g\n    type: ga4\n    purpose: analytics\n    ga4:\n      measurement_id: \"G-TEST\"\n      api_secret: \"${PTS_FIXTURE_GA4:-s3cret}\"\n      debug_mode: true\nroutes:\n  - name: all\n    destinations: [g]\npolicy:\n  version: \"1\"\n  environment: prod\n  fail_on: critical\n",
+      "expect": {"load_fails": false, "rules_include": ["destination.debug_in_prod"], "rules_exclude": ["secret.inline_credential"]}
+    },
+    {
+      "name": "inline_credential_reported",
+      "config": "minimization:\n  pseudonymize_salt: \"q8V2m0Lx7RkZp4Tn\"\ndestinations:\n  - name: g\n    type: ga4\n    purpose: analytics\n    ga4:\n      measurement_id: \"G-TEST\"\n      api_secret: \"literal-secret\"\nroutes:\n  - name: all\n    destinations: [g]\n",
+      "expect": {"load_fails": false, "rules_include": ["secret.inline_credential"]}
+    },
+    {
+      "name": "ungated_click_ids_and_orphans",
+      "config": "minimization:\n  pseudonymize_salt: \"q8V2m0Lx7RkZp4Tn\"\nattribution:\n  preserve_click_ids: true\ndestinations:\n  - name: unused\n    type: log\n    purpose: analytics\n",
+      "expect": {"load_fails": false, "rules_include": ["attribution.ungated_click_ids", "route.orphan_destination"]}
+    },
+    {
+      "name": "inspection_disabled_in_prod_fails",
+      "config": "ingest:\n  token: \"t\"\nconsent:\n  event_consent: narrow_only\nminimization:\n  pseudonymize_salt: \"q8V2m0Lx7RkZp4Tn\"\npolicy:\n  version: \"1\"\n  environment: prod\n  inspection:\n    enabled: false\n",
+      "expect": {"load_fails": true, "rules_include": ["policy.inspection_disabled"]}
+    },
+    {
+      "name": "unknown_block_on_rule_rejected",
+      "config": "minimization:\n  pseudonymize_salt: \"q8V2m0Lx7RkZp4Tn\"\npolicy:\n  inspection:\n    block_on: [pii.ssn]\n",
+      "expect": {"load_fails": true, "invalid": true}
+    }
+  ]
+}
