@@ -246,6 +246,8 @@ pub async fn ingest_batch(
         "backpressure": 0usize,
         "partially_accepted": 0usize,
         "unrouted": 0usize,
+        "suppressed": 0usize,
+        "blocked": 0usize,
     });
 
     for (index, event) in events.into_iter().enumerate() {
@@ -267,6 +269,13 @@ pub async fn ingest_batch(
                     "unrouted" => {
                         summary["unrouted"] = json!(summary["unrouted"].as_u64().unwrap_or(0) + 1)
                     }
+                    "suppressed" => {
+                        summary["suppressed"] =
+                            json!(summary["suppressed"].as_u64().unwrap_or(0) + 1)
+                    }
+                    "blocked" => {
+                        summary["blocked"] = json!(summary["blocked"].as_u64().unwrap_or(0) + 1)
+                    }
                     _ => {
                         summary["partially_accepted"] =
                             json!(summary["partially_accepted"].as_u64().unwrap_or(0) + 1)
@@ -279,6 +288,10 @@ pub async fn ingest_batch(
                     "enqueued": outcome.enqueued,
                     "rejected": outcome.rejected,
                     "skipped": outcome.skipped,
+                    "policy": {
+                        "verdict": outcome.policy.verdict,
+                        "findings": outcome.policy.findings.len(),
+                    },
                 })
             }
             Err(PipelineError::Validation(err)) => {
