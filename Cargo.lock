@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "pytagshield"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "pyo3",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "pytagshield-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "hex",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "pytagshield-server"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "axum",
  "chrono",
