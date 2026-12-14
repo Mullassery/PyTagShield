@@ -1,3 +1,5 @@
+import pytest
+
 import pytagshield
 from pytagshield import _core
 
@@ -10,7 +12,7 @@ def test_public_api_is_reexported_from_core():
     assert pytagshield.ValidationError is _core.ValidationError
     assert pytagshield.__all__ == [
         "Config", "ConfigError", "Pipeline", "ValidationError", "__version__",
-        "check_overlap", "server_manifest",
+        "check_overlap", "server_manifest", "sgtm_lint",
     ]
 
 
@@ -72,3 +74,21 @@ def test_audit_server_side_gtm_with_the_browser_tags():
 
     with pytest.raises(ValueError, match="config and/or sgtm"):
         pytagshield.server_manifest()
+
+
+def test_sgtm_lint():
+    export = {"containerVersion": {
+        "container": {"usageContext": ["SERVER"]},
+        "tag": [
+            {"name": "A", "type": "sgtmgaaw", "firingTriggerId": ["1"],
+             "parameter": [{"type": "TEMPLATE", "key": "measurementIdOverride", "value": "G-ABC123"}]},
+            {"name": "B", "type": "sgtmgaaw", "firingTriggerId": ["1"],
+             "parameter": [{"type": "TEMPLATE", "key": "measurementIdOverride", "value": "G-ABC123"}]},
+        ],
+        "trigger": [{"triggerId": "1", "name": "All", "type": "ALWAYS"}],
+    }}
+    rules = [f["rule"] for f in pytagshield.sgtm_lint(export)]
+    assert rules[0] == "sgtm.duplicate_tag"
+    assert "sgtm.no_consent_check" in rules
+    with pytest.raises(ValueError):
+        pytagshield.sgtm_lint({})

@@ -393,6 +393,17 @@ fn check_overlap(
     Ok(value_to_py(py, &v).unbind())
 }
 
+/// Lints a server-side GTM container export (dict): duplicate tags, tags
+/// without triggers, missing consent checks, unused triggers and variables.
+/// Raises `ValueError` for a document that is not a server container.
+#[pyfunction]
+fn sgtm_lint(py: Python<'_>, sgtm: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let findings =
+        pytagshield_core::sgtm_lint::lint(&py_to_value(&sgtm)?).map_err(PyValueError::new_err)?;
+    let v = serde_json::to_value(findings).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(value_to_py(py, &v).unbind())
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -400,6 +411,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPipeline>()?;
     m.add_function(wrap_pyfunction!(server_manifest, m)?)?;
     m.add_function(wrap_pyfunction!(check_overlap, m)?)?;
+    m.add_function(wrap_pyfunction!(sgtm_lint, m)?)?;
     let py = m.py();
     m.add("ValidationError", py.get_type::<ValidationError>())?;
     m.add("ConfigError", py.get_type::<ConfigError>())?;

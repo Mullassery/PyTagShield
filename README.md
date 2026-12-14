@@ -32,8 +32,9 @@ Fail closed by default. Pseudonymize before egress. No vendor lock-in.
 
 > **PyTagShield audits server-side tagging; it does not replace server-side GTM.**
 > PyTagManager audits the web GTM container; PyTagShield audits the server-side
-> GTM container and checks the two together, so a tag the browser already sent is
-> not sent again from the server. See [Auditing server-side GTM](#auditing-server-side-gtm).
+> GTM container and checks the two together, so you learn when a tag the browser already sent is
+> sent from the server too. See [Auditing server-side GTM](#auditing-server-side-gtm) and the
+> [product vision](docs/VISION.md).
 
 ## Why PyTagShield
 
@@ -355,6 +356,24 @@ pytagmanager overlap --gtm web-container.json --server-tags server-tags.json    
 `--config config.yaml` adds PyTagShield's own destinations to the server side. From Python:
 `pytagshield.server_manifest(config=None, sgtm=None)` and
 `pytagshield.check_overlap(manifest, client_tags)`.
+
+**Lint the server container.** Configuration mistakes that are wrong on sight:
+
+```bash
+pytagshield-server --lint-sgtm server-container.json   # JSON findings; exits 1 on a high finding
+```
+
+| Rule | Severity | When |
+| --- | --- | --- |
+| `sgtm.no_client` | high | No client: no request is claimed, so no tag fires |
+| `sgtm.duplicate_tag` | high | Two enabled tags send the same GA4 id or Meta pixel for the same events |
+| `sgtm.tag_without_trigger` | medium | An enabled tag that can never fire |
+| `sgtm.no_consent_check` | medium | A GA4 / Meta tag with no consent setting and no consent condition in its triggers |
+| `sgtm.unused_trigger`, `sgtm.unused_variable` | low | Leftovers nothing uses |
+| `sgtm.paused_tag` | info | Paused tags |
+
+From Python: `pytagshield.sgtm_lint(export)`. PyTagManager's `site-audit --sgtm-container
+server.json` runs it and puts the findings in the same report as the browser audit.
 
 **Site lookups (optional, `pip install pytagshield[web]`).** The container says what
 server tags do; the live site says which pages reach them. Both lookups keep their

@@ -36,6 +36,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some(arg) if arg == "--help" || arg == "-h" => {
             println!(
                 "Usage: pytagshield-server <config.yaml>\n\
+                 \x20      pytagshield-server --lint-sgtm <server-container.json>\n\
                  \x20      pytagshield-server --manifest [--config <config.yaml>] [--sgtm <server-container.json>]\n\
                  \x20      pytagshield-server --check-overlap <client-tags.json> [--config <config.yaml>] [--sgtm <server-container.json>]\n\
                  Environment alternative: PYTAGSHIELD_CONFIG=<config.yaml>"
@@ -102,6 +103,17 @@ fn audited_destinations(
 /// `--check-overlap` exits 1 when a high-severity finding is reported.
 fn offline_command(args: &[String]) -> Result<Option<i32>, Box<dyn Error>> {
     match args.first().map(String::as_str) {
+        Some("--lint-sgtm") => {
+            let path = args
+                .get(1)
+                .ok_or("--lint-sgtm needs <server-container.json>")?;
+            let export: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+            let findings = pytagshield_core::sgtm_lint::lint(&export)?;
+            println!("{}", serde_json::to_string_pretty(&findings)?);
+            Ok(Some(i32::from(
+                findings.iter().any(|f| f.severity == "high"),
+            )))
+        }
         Some("--manifest") => {
             let manifest = pytagshield_core::overlap::manifest(audited_destinations(&args[1..])?);
             println!("{}", serde_json::to_string_pretty(&manifest)?);

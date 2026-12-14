@@ -6,6 +6,7 @@ from pytagshield._core import (
     __version__,
     check_overlap,
     server_manifest,
+    sgtm_lint,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "__version__",
     "check_overlap",
     "server_manifest",
+    "sgtm_lint",
 ]
