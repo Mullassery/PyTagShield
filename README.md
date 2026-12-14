@@ -30,6 +30,11 @@ Fail closed by default. Pseudonymize before egress. No vendor lock-in.
 > runnable: it loads validated YAML, starts bounded delivery workers, and shuts
 > down gracefully on SIGINT/SIGTERM.
 
+> **PyTagShield audits server-side tagging; it does not replace server-side GTM.**
+> PyTagManager audits the web GTM container; PyTagShield audits the server-side
+> GTM container and checks the two together, so a tag the browser already sent is
+> not sent again from the server. See [Auditing server-side GTM](#auditing-server-side-gtm).
+
 ## Why PyTagShield
 
 Most analytics stacks collect first, then ask questions about consent and PII
@@ -323,6 +328,62 @@ response, the webhook envelope and as PyCustomerHub's `messageId`, so one logica
 event dedupes on every hop. An `x-correlation-id` request header is carried in
 `context.correlation_id` and forwarded as a header to PyCustomerHub.
 
+## Auditing server-side GTM
+
+PyTagShield reads a server-side GTM container export (Admin > Export Container) and
+lists each server tag's GA4 measurement ids, Meta pixel ids and the events its triggers
+accept. A tag whose id comes from a variable (forwarding the browser hit's id) is marked
+`ids_from_variables` and not compared.
+
+**Browser and server, checked together.** PyTagManager lists the web container's tags that
+send straight to the vendor (`pytagmanager.client_tags.v1`); PyTagShield lists the server
+tags (`pytagshield.destinations.v1`, no credentials or URLs). The same rules run in both
+tools, with shared vectors in `tests/fixtures/overlap-vectors.v1.json`:
+
+```bash
+pytagshield-server --manifest --sgtm server-container.json > server-tags.json
+pytagshield-server --check-overlap client-tags.json --sgtm server-container.json   # exits 1 on a high finding
+pytagmanager overlap --gtm web-container.json --server-tags server-tags.json        # the same check from PyTagManager
+```
+
+| Rule | Severity | When |
+| --- | --- | --- |
+| `overlap.double_count` | high | The browser sends a GA4 id directly and a server tag sends the same events to it again. GA4 does not deduplicate |
+| `overlap.meta_without_event_id` | medium | Browser pixel and Conversions API both send, but the browser sends no `eventID` |
+| `overlap.no_server_path` | info | A tag is sent only from the browser, so visits where an ad blocker stops it are not counted |
+
+`--config config.yaml` adds PyTagShield's own destinations to the server side. From Python:
+`pytagshield.server_manifest(config=None, sgtm=None)` and
+`pytagshield.check_overlap(manifest, client_tags)`.
+
+**Site lookups (optional, `pip install pytagshield[web]`).** The container says what
+server tags do; the live site says which pages reach them. Both lookups keep their
+history, so re-running an audit is cheap and says what changed:
+
+```python
+from pytagshield import web
+
+# MudFish crawls the site: which pages load tags through the server container,
+# which bypass it, and (with a snapshot store) what changed since the last audit.
+coverage = web.sgtm_coverage("https://shop.example", sgtm_hosts=["sgtm.shop.example"],
+                             snapshot_store="./audits")
+
+# QuillSift reads the privacy policy: is every vendor a server tag sends to named?
+disclosure = web.policy_disclosure("https://shop.example/privacy", server_tags,
+                                   snapshot_store="./policy", cache="./extractions",
+                                   model="llama3.1", provider="ollama",
+                                   base_url="http://localhost:11434", allow_private=True)
+```
+
+- `sgtm_coverage` marks each page `server_container`, `direct`, `mixed` or `no_tag`, and lists
+  Meta pixels initialised in the page. A page that loads Google tags directly
+  (`sgtm.page_bypasses_server_container`) is invisible to every server tag. On a rerun, each
+  page carries its `change` (`new_page`, `content_changed`, `redirected`, ...). Unchanged pages
+  are revalidated (`304`) rather than downloaded, and `pages_gone` lists URLs that disappeared.
+- `policy_disclosure` reports `disclosure.vendor_not_named` for each vendor a server tag sends
+  to that the policy does not name. The model is called again only when the policy text
+  changed. The policy text goes to the model you configure, so prefer a local one.
+
 ### Ingest status
 
 | `status` | Meaning |
@@ -357,7 +418,9 @@ your legal basis before production use.
 
 | Object | Members |
 | --- | --- |
-| `Config` | `from_yaml`, `from_path`, `purposes`, `default_policy` |
+| `Config` | `from_yaml`, `from_path`, `purposes`, `default_policy`, `destinations_manifest` |
+| Functions | `server_manifest(config=None, sgtm=None)`, `check_overlap(manifest, client_tags)` |
+| `pytagshield.web` (optional) | `sgtm_coverage`, `policy_disclosure`, `page_routing` |
 | `Pipeline` | `process`, `set_consent`, `get_consent`, `put_consent_record`, `consent_entries`, `metrics` |
 | Errors | `ValidationError` (with `.errors`), `ConfigError` |
 

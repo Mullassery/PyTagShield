@@ -4,6 +4,16 @@ from pytagshield._core import (
     Pipeline,
     ValidationError,
     __version__,
+    check_overlap,
+    server_manifest,
 )
 
-__all__ = ["Config", "ConfigError", "Pipeline", "ValidationError", "__version__"]
+__all__ = [
+    "Config",
+    "ConfigError",
+    "Pipeline",
+    "ValidationError",
+    "__version__",
+    "check_overlap",
+    "server_manifest",
+]
