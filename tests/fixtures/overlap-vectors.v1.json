@@ -1,0 +1,470 @@
+{
+ "schema": "overlap-vectors.v1",
+ "description": "Shared by PyTagShield (crates/pytagshield-core/src/overlap.rs) and PyTagManager (pytagmanager.overlap). Expected findings are in order: high, medium, info, then by tag_id. Keep the two copies identical.",
+ "vectors": [
+  {
+   "name": "browser direct + sGTM tag, same GA4 id: counted twice",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": [
+     {
+      "name": "GA4 server",
+      "type": "ga4",
+      "enabled": true,
+      "tag_ids": [
+       "ga4:G-AAA"
+      ],
+      "events": [
+       "*"
+      ],
+      "conditional": false,
+      "source": "sgtm"
+     }
+    ]
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "ga4:G-AAA",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     }
+    ]
+   },
+   "expected": [
+    {
+     "rule": "overlap.double_count",
+     "tag_id": "ga4:G-AAA",
+     "destination": "GA4 server"
+    }
+   ]
+  },
+  {
+   "name": "PyTagShield destination counts as a server path too",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": [
+     {
+      "name": "ga4",
+      "type": "ga4",
+      "enabled": true,
+      "tag_ids": [
+       "ga4:G-AAA"
+      ],
+      "events": [
+       "*"
+      ],
+      "conditional": false,
+      "source": "pytagshield"
+     }
+    ]
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "ga4:G-AAA",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     }
+    ]
+   },
+   "expected": [
+    {
+     "rule": "overlap.double_count",
+     "tag_id": "ga4:G-AAA",
+     "destination": "ga4"
+    }
+   ]
+  },
+  {
+   "name": "ids compare ignoring case",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": [
+     {
+      "name": "GA4 server",
+      "type": "ga4",
+      "enabled": true,
+      "tag_ids": [
+       "ga4:G-AAA"
+      ],
+      "events": [
+       "*"
+      ],
+      "conditional": false,
+      "source": "sgtm"
+     }
+    ]
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "GA4:g-aaa",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     }
+    ]
+   },
+   "expected": [
+    {
+     "rule": "overlap.double_count",
+     "tag_id": "GA4:g-aaa",
+     "destination": "GA4 server"
+    }
+   ]
+  },
+  {
+   "name": "different events on each side: no overlap",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": [
+     {
+      "name": "GA4 server",
+      "type": "ga4",
+      "enabled": true,
+      "tag_ids": [
+       "ga4:G-AAA"
+      ],
+      "events": [
+       "purchase",
+       "refund"
+      ],
+      "conditional": false,
+      "source": "sgtm"
+     }
+    ]
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "ga4:G-AAA",
+      "events": [
+       "page_view",
+       "add_*"
+      ],
+      "sends_event_id": false
+     }
+    ]
+   },
+   "expected": []
+  },
+  {
+   "name": "server pattern covers a browser event",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": [
+     {
+      "name": "GA4 server",
+      "type": "ga4",
+      "enabled": true,
+      "tag_ids": [
+       "ga4:G-AAA"
+      ],
+      "events": [
+       "add_*"
+      ],
+      "conditional": false,
+      "source": "sgtm"
+     }
+    ]
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "ga4:G-AAA",
+      "events": [
+       "add_to_cart"
+      ],
+      "sends_event_id": false
+     }
+    ]
+   },
+   "expected": [
+    {
+     "rule": "overlap.double_count",
+     "tag_id": "ga4:G-AAA",
+     "destination": "GA4 server"
+    }
+   ]
+  },
+  {
+   "name": "Meta pixel + CAPI with eventID: Meta deduplicates",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": [
+     {
+      "name": "CAPI",
+      "type": "meta",
+      "enabled": true,
+      "tag_ids": [
+       "meta:123"
+      ],
+      "events": [
+       "*"
+      ],
+      "conditional": false,
+      "source": "sgtm"
+     }
+    ]
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "meta:123",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": true
+     }
+    ]
+   },
+   "expected": []
+  },
+  {
+   "name": "Meta pixel + CAPI without eventID",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": [
+     {
+      "name": "CAPI",
+      "type": "meta",
+      "enabled": true,
+      "tag_ids": [
+       "meta:123"
+      ],
+      "events": [
+       "*"
+      ],
+      "conditional": false,
+      "source": "sgtm"
+     }
+    ]
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "meta:123",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     }
+    ]
+   },
+   "expected": [
+    {
+     "rule": "overlap.meta_without_event_id",
+     "tag_id": "meta:123",
+     "destination": "CAPI"
+    }
+   ]
+  },
+  {
+   "name": "paused server tag does not count",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": [
+     {
+      "name": "GA4 server",
+      "type": "ga4",
+      "enabled": false,
+      "tag_ids": [
+       "ga4:G-AAA"
+      ],
+      "events": [
+       "*"
+      ],
+      "conditional": false,
+      "source": "sgtm"
+     }
+    ]
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "ga4:G-AAA",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     }
+    ]
+   },
+   "expected": [
+    {
+     "rule": "overlap.no_server_path",
+     "tag_id": "ga4:G-AAA",
+     "destination": null
+    }
+   ]
+  },
+  {
+   "name": "sGTM tag forwarding the browser hit's id is not compared",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": [
+     {
+      "name": "GA4 forward",
+      "type": "ga4",
+      "enabled": true,
+      "tag_ids": [],
+      "events": [
+       "*"
+      ],
+      "conditional": false,
+      "source": "sgtm",
+      "ids_from_variables": true
+     }
+    ]
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "ga4:G-AAA",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     }
+    ]
+   },
+   "expected": [
+    {
+     "rule": "overlap.no_server_path",
+     "tag_id": "ga4:G-AAA",
+     "destination": null
+    }
+   ]
+  },
+  {
+   "name": "browser-only tags: ad-blocked visits are lost",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": []
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "meta:999",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     },
+     {
+      "tag_id": "ga4:G-BBB",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     }
+    ]
+   },
+   "expected": [
+    {
+     "rule": "overlap.no_server_path",
+     "tag_id": "ga4:G-BBB",
+     "destination": null
+    },
+    {
+     "rule": "overlap.no_server_path",
+     "tag_id": "meta:999",
+     "destination": null
+    }
+   ]
+  },
+  {
+   "name": "most severe first",
+   "destinations": {
+    "schema": "pytagshield.destinations.v1",
+    "destinations": [
+     {
+      "name": "GA4 server",
+      "type": "ga4",
+      "enabled": true,
+      "tag_ids": [
+       "ga4:G-AAA"
+      ],
+      "events": [
+       "*"
+      ],
+      "conditional": false,
+      "source": "sgtm"
+     },
+     {
+      "name": "CAPI",
+      "type": "meta",
+      "enabled": true,
+      "tag_ids": [
+       "meta:123"
+      ],
+      "events": [
+       "*"
+      ],
+      "conditional": false,
+      "source": "sgtm"
+     }
+    ]
+   },
+   "client_tags": {
+    "schema": "pytagmanager.client_tags.v1",
+    "tags": [
+     {
+      "tag_id": "meta:123",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     },
+     {
+      "tag_id": "ga4:G-AAA",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     },
+     {
+      "tag_id": "ga4:G-CCC",
+      "events": [
+       "*"
+      ],
+      "sends_event_id": false
+     }
+    ]
+   },
+   "expected": [
+    {
+     "rule": "overlap.double_count",
+     "tag_id": "ga4:G-AAA",
+     "destination": "GA4 server"
+    },
+    {
+     "rule": "overlap.meta_without_event_id",
+     "tag_id": "meta:123",
+     "destination": "CAPI"
+    },
+    {
+     "rule": "overlap.no_server_path",
+     "tag_id": "ga4:G-CCC",
+     "destination": null
+    }
+   ]
+  }
+ ]
+}
