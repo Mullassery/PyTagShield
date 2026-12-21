@@ -109,7 +109,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let body_limit = state.config.server.max_body_bytes;
     let concurrency = state.config.server.max_concurrent_requests;
 
+    // Everything except /healthz needs the token when one is configured:
+    // metrics, consent lookups and delivery logs expose event metadata.
     let authenticated = Router::new()
+        .route("/metrics", get(handlers::metrics))
+        .route("/api/v1/consent/{distinct_id}", get(handlers::get_consent))
+        .route("/api/v1/deliveries", get(handlers::deliveries))
         .route("/api/v1/event", post(handlers::ingest_event))
         .route("/api/v1/batch", post(handlers::ingest_batch))
         .route("/api/v1/consent", post(handlers::set_consent))
@@ -124,9 +129,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .route("/healthz", get(handlers::healthz))
-        .route("/metrics", get(handlers::metrics))
-        .route("/api/v1/consent/{distinct_id}", get(handlers::get_consent))
-        .route("/api/v1/deliveries", get(handlers::deliveries))
         .merge(authenticated)
         .layer(DefaultBodyLimit::max(body_limit))
         .layer(ConcurrencyLimitLayer::new(concurrency))
@@ -311,5 +313,29 @@ routes:
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(body["message"].as_str().unwrap().contains("consent.v1"));
+    }
+
+    #[tokio::test]
+    async fn read_routes_need_the_token_when_one_is_set() {
+        let state = build_state(config("ingest:\n  token: \"secret\"\n"));
+        for uri in ["/metrics", "/api/v1/consent/u1", "/api/v1/deliveries"] {
+            let denied = build_router(state.clone())
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(denied.status(), StatusCode::UNAUTHORIZED, "{uri}");
+
+            let allowed = build_router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("authorization", "Bearer secret")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_ne!(allowed.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
     }
 }

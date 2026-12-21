@@ -71,6 +71,17 @@ pub struct ServerConfig {
     pub max_concurrent_requests: usize,
 }
 
+/// True when `listen` (`host:port`) only accepts local connections:
+/// a loopback IP, or the name `localhost`.
+fn listen_is_loopback(listen: &str) -> bool {
+    if let Ok(addr) = listen.parse::<std::net::SocketAddr>() {
+        return addr.ip().is_loopback();
+    }
+    listen
+        .rsplit_once(':')
+        .is_some_and(|(host, _)| host.eq_ignore_ascii_case("localhost"))
+}
+
 fn default_listen() -> String {
     "127.0.0.1:8080".to_owned()
 }
@@ -725,6 +736,13 @@ impl Config {
         if self.server.max_body_bytes < 1024 {
             return err("server.max_body_bytes must be at least 1024".into());
         }
+        if self.ingest.token.is_none() && !listen_is_loopback(&self.server.listen) {
+            return err(format!(
+                "server.listen {} is reachable from other hosts; set ingest.token \
+                 (every route but /healthz then needs it) or listen on 127.0.0.1",
+                self.server.listen
+            ));
+        }
         if self.server.max_concurrent_requests == 0 {
             return err("server.max_concurrent_requests must be > 0".into());
         }
@@ -1102,6 +1120,32 @@ routes:
         assert_eq!(cfg.consent.default_policy, DefaultPolicy::Deny);
         assert!(cfg.minimization.pseudonymize_ids);
         assert_eq!(cfg.minimization.pseudonymize_salt, "test-salt");
+    }
+
+    #[test]
+    fn a_public_listen_address_needs_a_token() {
+        for listen in [
+            "0.0.0.0:8080",
+            "[::]:8080",
+            "192.168.1.5:80",
+            "example.com:80",
+        ] {
+            let yaml = format!("{}server:\n  listen: \"{listen}\"\n", minimal());
+            let err = Config::from_yaml(&yaml).expect_err(listen);
+            assert!(err.to_string().contains("ingest.token"), "{listen}: {err}");
+
+            let with_token = format!("{yaml}ingest:\n  token: \"secret\"\n");
+            Config::from_yaml(&with_token).expect(listen);
+        }
+        for listen in [
+            "127.0.0.1:8080",
+            "[::1]:8080",
+            "localhost:8080",
+            "LOCALHOST:1",
+        ] {
+            let yaml = format!("{}server:\n  listen: \"{listen}\"\n", minimal());
+            Config::from_yaml(&yaml).expect(listen);
+        }
     }
 
     #[test]
