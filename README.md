@@ -11,12 +11,21 @@
 Validate → resolve consent → transform → minimize → route → deliver.  
 Fail closed by default. Pseudonymize before egress. No vendor lock-in.
 
-[![CI](../PyTagShield/actions/workflows/ci.yml/badge.svg)](../PyTagShield/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/pytagshield.svg)](https://pypi.org/project/pytagshield/)
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://pypi.org/project/pytagshield/)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
+<!-- badges:start -->
+[![PyPI Version](https://img.shields.io/pypi/v/pytagshield?logo=pypi&logoColor=white)](https://pypi.org/project/pytagshield/)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/pytagshield?label=downloads%2Fmonth&logo=pypi&logoColor=white)](https://pypistats.org/packages/pytagshield)
+[![Python Versions](https://img.shields.io/pypi/pyversions/pytagshield?logo=python&logoColor=white)](https://pypi.org/project/pytagshield/)
+[![License](https://img.shields.io/github/license/Mullassery/PyTagShield)](https://github.com/Mullassery/PyTagShield/blob/main/LICENSE)
+
+[![CI](https://github.com/Mullassery/PyTagShield/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mullassery/PyTagShield/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](https://www.rust-lang.org/)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)](#status-and-roadmap)
+
+[![GitHub Stars](https://img.shields.io/github/stars/Mullassery/PyTagShield?style=social)](https://github.com/Mullassery/PyTagShield/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/Mullassery/PyTagShield?style=social)](https://github.com/Mullassery/PyTagShield/forks)
+[![Last Commit](https://img.shields.io/github/last-commit/Mullassery/PyTagShield)](https://github.com/Mullassery/PyTagShield/commits/main)
+[![Open Issues](https://img.shields.io/github/issues/Mullassery/PyTagShield)](https://github.com/Mullassery/PyTagShield/issues)
+<!-- badges:end -->
 
 [Quick start](#quick-start) · [Configuration](#configuration) · [Destinations](#destinations) · [Privacy model](#privacy-model) · [Python API](#python-api) · [Contributing](#contributing)
 
