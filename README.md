@@ -148,7 +148,10 @@ PYTAGSHIELD_CONFIG=config.yaml cargo run -p pytagshield-server
 The server exposes `/api/v1/event`, `/api/v1/batch`, `/api/v1/consent`,
 `/api/v1/consent/records` (canonical mode), `/api/v1/deliveries`, `/healthz`,
 and Prometheus `/metrics`, with optional bearer-token auth,
-bounded queues, and graceful SIGINT/SIGTERM shutdown.
+bounded queues, and graceful SIGINT/SIGTERM shutdown. When `ingest.token` is
+set, every route except `/healthz` needs it (point Prometheus at `/metrics`
+with a bearer token). A `server.listen` address other than loopback is refused
+unless `ingest.token` is set.
 
 ## How the pipeline works
 
