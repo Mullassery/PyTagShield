@@ -420,6 +420,21 @@ cd PyTagShield && pytest tests/
 - [ ] Additional destinations and configurable schemas
 - [ ] Benchmarks and a documented performance envelope
 
+## What is tested
+
+**Well**: automated tests run the real code, including failures, against the real database or service it needs. **Partly**: only some paths are tested, or a local stand-in replaces the outside service. **No**: no automated test runs it. Try anything not marked **Well** with your own setup before you rely on it.
+
+| Area | Tested | How | Not tested |
+|---|---|---|---|
+| Consent, per purpose and vendor | **Well** | 132 tests in the core, and PyConsent's shared examples | A restart: consent is kept in memory. With `legacy` consent, a withdrawal is forgotten and the event's own consent counts again |
+| Removing personal data, scrambling ids | **Well** | Unit tests | Finding personal data under field names it does not know |
+| Erasure from PyDSR | **Well** | The real PyDSR list, at collection and before each attempt | What a destination already received |
+| Server and webhook delivery | **Partly** | The real server with PyOutreach and PyCustomerHub; retries and full queues | Stopping it: events still waiting are lost, also on a normal stop. The same `event_id` sent twice is delivered twice |
+| GA4, Meta, PostHog, server-side GTM | **Partly** | The shape of each request | The real services |
+| Python package | **Partly** | Its own tests on macOS | Windows and Linux: there is no wheel for them yet |
+
+Last checked: 2026-12-23.
+
 ## Contributing
 
 Contributions are welcome: new destinations, privacy-focused tests, fuzz targets
