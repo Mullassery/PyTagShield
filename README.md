@@ -332,6 +332,20 @@ response, the webhook envelope and as PyCustomerHub's `messageId`, so one logica
 event dedupes on every hop. An `x-correlation-id` request header is carried in
 `context.correlation_id` and forwarded as a header to PyCustomerHub.
 
+**Purchases at Meta** are the exception. Meta counts events with the same name and
+`event_id` once, so PyTagShield sends the order number as `event_id` of a
+`Purchase`. A server or [PyCustomerHub](https://github.com/Mullassery/PyCustomerHub)
+that reports the order too sends the same one. It is taken from `order_id`,
+`orderId`, `transaction_id` or `transactionId`; without one, the event's id is
+used. Give the browser pixel the order number as well:
+
+```js
+fbq("track", "Purchase", { value: 90, currency: "EUR" }, { eventID: "1001" });
+```
+
+If your pixel already sends the event's id as `eventID`, change it, or set
+`purchase_event_id: event` under `meta`. Otherwise Meta counts those purchases twice.
+
 ### Ingest status
 
 | `status` | Meaning |
@@ -426,14 +440,14 @@ cd PyTagShield && pytest tests/
 
 | Area | Tested | How | Not tested |
 |---|---|---|---|
-| Consent, per purpose and vendor | **Well** | 132 tests in the core, and PyConsent's shared examples | A restart: consent is kept in memory. With `legacy` consent, a withdrawal is forgotten and the event's own consent counts again |
+| Consent, per purpose and vendor | **Well** | 133 tests in the core, and PyConsent's shared examples | A restart: consent is kept in memory. With `legacy` consent, a withdrawal is forgotten and the event's own consent counts again |
 | Removing personal data, scrambling ids | **Well** | Unit tests | Finding personal data under field names it does not know |
 | Erasure from PyDSR | **Well** | The real PyDSR list, at collection and before each attempt | What a destination already received |
 | Server and webhook delivery | **Partly** | The real server with PyOutreach and PyCustomerHub; retries and full queues | Stopping it: events still waiting are lost, also on a normal stop. The same `event_id` sent twice is delivered twice |
-| GA4, Meta, PostHog, server-side GTM | **Partly** | The shape of each request | The real services |
+| GA4, Meta, PostHog, server-side GTM | **Partly** | The shape of each request, and the order number that Meta recognizes a purchase by | The real services |
 | Python package | **Partly** | Its own tests on macOS | Windows and Linux: there is no wheel for them yet |
 
-Last checked: 2026-12-23.
+Last checked: 2026-12-27.
 
 ## Contributing
 
