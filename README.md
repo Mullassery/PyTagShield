@@ -34,8 +34,8 @@ Fail closed by default. Pseudonymize before egress. No vendor lock-in.
 ---
 
 > **Status: alpha.** The Rust core and Python bindings are implemented and
-> tested (113 tests in the workspace). PyPI wheels currently target CPython
-> 3.10+ on macOS arm64; other platforms build from source. The HTTP server is
+> tested (138 Rust tests). Wheels for CPython 3.10+ are built for Linux, macOS
+> and Windows; other platforms build from source. The HTTP server is
 > runnable: it loads validated YAML, starts bounded delivery workers, and shuts
 > down gracefully on SIGINT/SIGTERM.
 
@@ -74,9 +74,15 @@ pip install pytagshield
 uv add pytagshield
 ```
 
-Current release: **0.6.0**. Requires CPython 3.10+. The published wheel is
-cp310-abi3 (macOS arm64 today); other platforms install from source with
-Rust 1.75+ (see [Development](#development)).
+Current release: **0.7.0**. Requires CPython 3.10+. It has cp310-abi3 wheels for
+Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64), attached to the
+[GitHub release](https://github.com/Mullassery/PyTagShield/releases). Where pip
+finds no wheel, it builds from source with Rust 1.75+ (see
+[Development](#development)).
+
+**Coming from 0.6:** a `Purchase` now goes to Meta under its order number. If your
+browser pixel sends PyTagShield's event id as `eventID`, see
+[Event ids and correlation](#event-ids-and-correlation) first.
 
 ```python
 import pytagshield
@@ -429,7 +435,7 @@ cd PyTagShield && pytest tests/
 - [x] Wire the HTTP server binary
 - [x] Canonical `consent.v1` enforcement with vendor checks and delivery-time re-check
 - [ ] Publish container images
-- [ ] Publish Linux and Windows wheels
+- [x] Build Linux and Windows wheels
 - [ ] Pluggable persistent consent store (Redis/Postgres)
 - [ ] Additional destinations and configurable schemas
 - [ ] Benchmarks and a documented performance envelope
@@ -445,7 +451,7 @@ cd PyTagShield && pytest tests/
 | Erasure from PyDSR | **Well** | The real PyDSR list, at collection and before each attempt | What a destination already received |
 | Server and webhook delivery | **Partly** | The real server with PyOutreach and PyCustomerHub; retries and full queues | Stopping it: events still waiting are lost, also on a normal stop. The same `event_id` sent twice is delivered twice |
 | GA4, Meta, PostHog, server-side GTM | **Partly** | The shape of each request, and the order number that Meta recognizes a purchase by | The real services |
-| Python package | **Partly** | Its own tests on macOS | Windows and Linux: there is no wheel for them yet |
+| Python package | **Partly** | Its own tests on macOS and Linux; each release's wheels are installed and imported on Linux, macOS and Windows | Its tests on Windows |
 
 Last checked: 2026-12-27.
 
