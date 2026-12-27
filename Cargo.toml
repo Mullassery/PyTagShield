@@ -19,7 +19,7 @@ edition = "2021"
 rust-version = "1.75"
 license = "Apache-2.0"
 repository = "https://github.com/Mullassery/PyTagShield"
-authors = ["PyTagShield contributors"]
+authors = ["Georgi Mammen Mullassery <mullassery@gmail.com>"]
 homepage = "https://github.com/Mullassery/PyTagShield"
 
 [workspace.dependencies]
