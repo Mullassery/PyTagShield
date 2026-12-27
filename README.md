@@ -74,7 +74,7 @@ pip install pytagshield
 uv add pytagshield
 ```
 
-Current release: **0.6.0**. Requires CPython 3.10+. The published wheel is
+Current release: **0.6.1**. Requires CPython 3.10+. The published wheel is
 cp310-abi3 (macOS arm64 today); other platforms install from source with
 Rust 1.75+ (see [Development](#development)).
 
