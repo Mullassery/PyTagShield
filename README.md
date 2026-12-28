@@ -34,7 +34,7 @@ Fail closed by default. Pseudonymize before egress. No vendor lock-in.
 ---
 
 > **Status: alpha.** The Rust core and Python bindings are implemented and
-> tested (138 Rust tests). Wheels for CPython 3.10+ are built for Linux, macOS
+> tested (141 Rust tests). Wheels for CPython 3.10+ are built for Linux, macOS
 > and Windows; other platforms build from source. The HTTP server is
 > runnable: it loads validated YAML, starts bounded delivery workers, and shuts
 > down gracefully on SIGINT/SIGTERM.
@@ -287,6 +287,13 @@ erasure:
 - The server refuses to start when `erasure` is configured but the key is not
   set or the registry cannot be read. A later unreadable file keeps the last
   good set, so tombstones are never lifted by a bad write.
+- PyDSR can ask whether the list is loaded, so that it does not report an
+  erasure as done too early. `POST /api/v1/erasure/check` takes
+  `{"fingerprints": ["<hex>", ...]}`, reads the file again if it changed, and
+  answers `{"loaded": true, "missing": 0, "identifiers": ["email", "subject_id"]}`.
+  It needs the ingest token, if one is set. Give its address to PyDSR as
+  `confirm_url`. If several instances run, give the address of each one, not of
+  the load balancer.
 - **Not covered:** this is a collection gate. Consent records PyTagShield holds
   in memory are keyed by a per-process hash of the subject id and disappear on
   restart. Events already delivered to a destination have to be erased there.
@@ -320,8 +327,11 @@ destinations:
 ```
 
 - `distinct_id` becomes `anonymousId` by default. With pseudonymization on, it is
-  a `sha256:` value, so PyCustomerHub keeps an anonymous profile. Use `user_id`
-  only when the id is a stable customer id you are allowed to send.
+  a `sha256:` value, so PyCustomerHub keeps an anonymous profile, and an erasure
+  there misses these visits until PyCustomerHub knows the salt. Set
+  `PCH_PYTAGSHIELD_SALT` there to `pseudonymize_salt`; see
+  [its README](https://github.com/Mullassery/PyCustomerHub#visits-that-pytagshield-sent-under-a-scrambled-id),
+  also for joining the visits to the known customer. Use `user_id` only when the id is a stable customer id you are allowed to send.
 - `messageId` is the PyTagShield event id. PyCustomerHub uses a UUID `messageId`
   as its own event id, so retries land on the same CDP event.
 - The consent decision travels in `context.consent` (`pytagshield.consent.v1`).
@@ -446,14 +456,14 @@ cd PyTagShield && pytest tests/
 
 | Area | Tested | How | Not tested |
 |---|---|---|---|
-| Consent, per purpose and vendor | **Well** | 133 tests in the core, and PyConsent's shared examples | A restart: consent is kept in memory. With `legacy` consent, a withdrawal is forgotten and the event's own consent counts again |
+| Consent, per purpose and vendor | **Well** | 134 tests in the core, and PyConsent's shared examples | A restart: consent is kept in memory. With `legacy` consent, a withdrawal is forgotten and the event's own consent counts again |
 | Removing personal data, scrambling ids | **Well** | Unit tests | Finding personal data under field names it does not know |
-| Erasure from PyDSR | **Well** | The real PyDSR list, at collection and before each attempt | What a destination already received |
+| Erasure from PyDSR | **Well** | The real PyDSR list, at collection and before each attempt; PyDSR waits until the list is loaded | What a destination already received |
 | Server and webhook delivery | **Partly** | The real server with PyOutreach and PyCustomerHub; retries and full queues | Stopping it: events still waiting are lost, also on a normal stop. The same `event_id` sent twice is delivered twice |
 | GA4, Meta, PostHog, server-side GTM | **Partly** | The shape of each request, and the order number that Meta recognizes a purchase by | The real services |
 | Python package | **Partly** | Its own tests on macOS and Linux; each release's wheels are installed and imported on Linux, macOS and Windows | Its tests on Windows |
 
-Last checked: 2026-12-27.
+Last checked: 2026-12-28.
 
 ## Contributing
 

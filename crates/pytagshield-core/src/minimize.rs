@@ -285,6 +285,11 @@ mod tests {
         let again = salted_hash("testsalt", "user@example.com");
         assert_eq!(hashed, again);
         assert_ne!(salted_hash("othersalt", "user@example.com"), again);
+        // PyCustomerHub works out the same value in identity/src/scrambled.rs.
+        assert_eq!(
+            salted_hash("testsalt", "u-42"),
+            "sha256:5dc19cef9c3a6b5dc52b25d32798a7f2cbceb056ce0ece2349b62a93305a0c6b"
+        );
     }
 
     #[test]
