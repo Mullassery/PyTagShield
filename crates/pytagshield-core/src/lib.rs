@@ -17,9 +17,12 @@ pub mod destination;
 pub mod erasure;
 pub mod error;
 pub mod event;
+pub mod inspect;
+pub mod lint;
 pub mod metrics;
 pub mod minimize;
 pub mod pipeline;
+pub mod policy;
 pub mod route;
 pub mod transform;
 
@@ -31,3 +34,4 @@ pub use error::{PipelineError, ValidationError};
 pub use event::{Event, EventContext};
 pub use metrics::Metrics;
 pub use pipeline::{IngestOutcome, Pipeline, ProcessedEvent};
+pub use policy::{Finding, PolicyReport, Severity, Verdict};

@@ -50,6 +50,14 @@ pub struct Metrics {
     pub consent_records_stale: AtomicU64,
     /// HTTP requests rejected by the concurrency limiter or auth layer.
     pub requests_denied: AtomicU64,
+    /// Events blocked by a payload-inspection rule listed in `block_on`.
+    pub events_blocked: AtomicU64,
+    /// Payload-inspection findings (every action, including observed).
+    pub policy_findings: AtomicU64,
+    /// Findings that changed the payload (redacted values, dropped keys).
+    pub policy_redactions: AtomicU64,
+    /// Findings only observed (observe mode).
+    pub policy_observed: AtomicU64,
 }
 
 impl Metrics {
@@ -87,6 +95,30 @@ impl Metrics {
             "pytagshield_events_accepted",
             "Events accepted by the pipeline",
             self.events_accepted.load(Ordering::Relaxed),
+        );
+        line(
+            &mut out,
+            "pytagshield_events_blocked",
+            "Events blocked by a payload-inspection rule",
+            self.events_blocked.load(Ordering::Relaxed),
+        );
+        line(
+            &mut out,
+            "pytagshield_policy_findings",
+            "Payload-inspection findings",
+            self.policy_findings.load(Ordering::Relaxed),
+        );
+        line(
+            &mut out,
+            "pytagshield_policy_redactions",
+            "Inspection findings that redacted a value or dropped a key",
+            self.policy_redactions.load(Ordering::Relaxed),
+        );
+        line(
+            &mut out,
+            "pytagshield_policy_observed",
+            "Inspection findings observed without enforcement",
+            self.policy_observed.load(Ordering::Relaxed),
         );
         line(
             &mut out,

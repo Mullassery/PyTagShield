@@ -163,6 +163,32 @@ impl PyConfig {
         }
     }
 
+    /// Static policy lint findings (list of dicts, most severe first).
+    fn lint(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let v = serde_json::to_value(self.inner.lint())
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(value_to_py(py, &v).unbind())
+    }
+
+    /// Lint findings as a SARIF 2.1.0 JSON string.
+    #[pyo3(signature = (artifact_uri = "config.yaml"))]
+    fn lint_sarif(&self, artifact_uri: &str) -> PyResult<String> {
+        let sarif = pytagshield_core::lint::to_sarif(&self.inner.lint(), artifact_uri);
+        serde_json::to_string(&sarif).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// `policy.version`, when set.
+    #[getter]
+    fn policy_version(&self) -> Option<String> {
+        self.inner.policy.version.clone()
+    }
+
+    /// Short hash of the configuration text.
+    #[getter]
+    fn fingerprint(&self) -> String {
+        self.inner.fingerprint.clone()
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "Config(purposes={:?}, default_policy={})",

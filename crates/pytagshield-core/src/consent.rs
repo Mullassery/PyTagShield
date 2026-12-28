@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::canonical::{self, ConsentRecord, Context, Outcome, Target};
-use crate::config::{ConsentConfig, ConsentMode, DefaultPolicy, DestinationConfig};
+use crate::config::{ConsentConfig, ConsentMode, DefaultPolicy, DestinationConfig, EventConsent};
 
 /// Where a purpose value came from when resolving consent for an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +187,12 @@ pub fn resolve(
                 }
                 stored
             }
+            // `narrow_only`: an event may withdraw but never grant.
+            (None, Some(false)) => {
+                source = ConsentSource::Event;
+                false
+            }
+            (None, Some(true)) if cfg.event_consent == EventConsent::NarrowOnly => default,
             (None, Some(event)) => {
                 source = ConsentSource::Event;
                 event
@@ -777,5 +783,42 @@ mod tests {
             store.recheck(&key, &d, &snap, &c, now).as_deref(),
             Some("consent_withdrawn:analytics")
         );
+    }
+
+    #[test]
+    fn narrow_only_event_consent_withdraws_but_never_grants() {
+        let cfg = ConsentConfig {
+            event_consent: crate::config::EventConsent::NarrowOnly,
+            ..ConsentConfig::default()
+        };
+        let event: BTreeMap<String, bool> = [
+            ("analytics".to_string(), true),
+            ("advertising".to_string(), false),
+        ]
+        .into_iter()
+        .collect();
+        let snap = resolve(Some(&event), None, &cfg);
+        assert!(!snap.purposes["analytics"], "event cannot grant");
+        assert!(!snap.purposes["advertising"]);
+
+        // Stored consent still grants; the event narrows it.
+        let stored: BTreeMap<String, bool> = [
+            ("analytics".to_string(), true),
+            ("advertising".to_string(), true),
+        ]
+        .into_iter()
+        .collect();
+        let snap = resolve(Some(&event), Some(&stored), &cfg);
+        assert!(snap.purposes["analytics"]);
+        assert!(!snap.purposes["advertising"]);
+
+        // Default allow still applies for purposes the event only grants.
+        let allow = ConsentConfig {
+            default_policy: DefaultPolicy::Allow,
+            ..cfg
+        };
+        let snap = resolve(Some(&event), None, &allow);
+        assert!(snap.purposes["analytics"]);
+        assert!(!snap.purposes["advertising"]);
     }
 }

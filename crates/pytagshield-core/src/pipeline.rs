@@ -13,8 +13,10 @@ use crate::consent::{
 use crate::erasure::ErasureGate;
 use crate::error::PipelineError;
 use crate::event::{Event, EventContext};
+use crate::inspect::inspect;
 use crate::metrics::Metrics;
 use crate::minimize::{minimize, MinimizationReport};
+use crate::policy::{FindingAction, PolicyReport, Verdict};
 use crate::route::{resolve_at as resolve_routes, RoutingOutcome, SkippedDestination};
 use crate::transform::{apply as apply_transforms, TransformReport};
 
@@ -44,6 +46,9 @@ pub struct ProcessedEvent {
     pub transforms: TransformReport,
     pub attribution: AttributionReport,
     pub minimization: MinimizationReport,
+    /// Payload-inspection verdict and findings, stamped with the policy
+    /// version, environment and config fingerprint.
+    pub policy: PolicyReport,
 }
 
 /// Response-shaped summary of one ingest item, including enqueue results
@@ -63,6 +68,7 @@ pub struct IngestOutcome {
     pub transforms: TransformReport,
     pub attribution: AttributionReport,
     pub minimization: MinimizationReport,
+    pub policy: PolicyReport,
 }
 
 impl IngestOutcome {
@@ -74,6 +80,8 @@ impl IngestOutcome {
             event_name: processed.event.name.clone(),
             status: if processed.erased {
                 "suppressed"
+            } else if processed.policy.verdict == Verdict::Block {
+                "blocked"
             } else {
                 "accepted"
             },
@@ -87,6 +95,7 @@ impl IngestOutcome {
             transforms: processed.transforms,
             attribution: processed.attribution,
             minimization: processed.minimization,
+            policy: processed.policy,
         }
     }
 
@@ -255,6 +264,21 @@ impl Pipeline {
             &mut minimization_report,
         );
 
+        // Structured inspection runs last, on what would actually leave:
+        // nested keys, values, percent-encoded text and the event name.
+        let policy = inspect(&mut event, &self.config);
+        for f in &policy.findings {
+            Metrics::inc(&self.metrics.policy_findings);
+            match f.action {
+                FindingAction::Redacted | FindingAction::Dropped => {
+                    Metrics::inc(&self.metrics.policy_redactions)
+                }
+                FindingAction::Observed => Metrics::inc(&self.metrics.policy_observed),
+                _ => {}
+            }
+        }
+        let blocked = policy.verdict == Verdict::Block;
+
         if erased {
             Metrics::inc(&self.metrics.events_erased);
             return Ok(ProcessedEvent {
@@ -267,6 +291,23 @@ impl Pipeline {
                 transforms: TransformReport::default(),
                 attribution: AttributionReport::default(),
                 minimization: minimization_report,
+                policy,
+            });
+        }
+
+        if blocked {
+            Metrics::inc(&self.metrics.events_blocked);
+            return Ok(ProcessedEvent {
+                event,
+                consent,
+                subject_key,
+                erasure_prints,
+                erased,
+                routing: RoutingOutcome::default(),
+                transforms: transform_report,
+                attribution: attribution_report,
+                minimization: minimization_report,
+                policy,
             });
         }
 
@@ -324,6 +365,7 @@ impl Pipeline {
             transforms: transform_report,
             attribution: attribution_report,
             minimization: minimization_report,
+            policy,
         })
     }
 }
@@ -348,6 +390,7 @@ pub fn process_and_enqueue(
     let subject_key = processed.subject_key.clone();
     let erasure_prints = processed.erasure_prints.clone();
     let erased = processed.erased;
+    let blocked = processed.policy.verdict == Verdict::Block;
     let mut outcome = IngestOutcome::new(processed);
 
     for destination in outcome.destinations.clone() {
@@ -380,7 +423,7 @@ pub fn process_and_enqueue(
     // "accepted", so a caller can tell a routing gap from a delivery.
     // (Consent-denied events keep "accepted": that is a policy decision,
     // reported per destination in `skipped`.)
-    if !erased && outcome.matched_routes.is_empty() && outcome.destinations.is_empty() {
+    if !erased && !blocked && outcome.matched_routes.is_empty() && outcome.destinations.is_empty() {
         outcome.status = "unrouted";
     }
 
