@@ -542,6 +542,22 @@ pub struct MetaSettings {
     /// Optional test event code for the Events Manager "Test Events" tool.
     #[serde(default)]
     pub test_event_code: Option<String>,
+    /// What Meta recognizes a purchase by when something else reports it too.
+    #[serde(default)]
+    pub purchase_event_id: PurchaseEventId,
+}
+
+/// The `event_id` of a purchase at Meta, which counts events with the same
+/// name and id once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PurchaseEventId {
+    /// The order number, if the event has one. A server, PyCustomerHub and the
+    /// browser pixel all know it.
+    #[default]
+    Order,
+    /// The event's own id, for a pixel that already sends that as `eventID`.
+    Event,
 }
 
 fn default_meta_host() -> String {

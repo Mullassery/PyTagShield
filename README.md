@@ -11,12 +11,21 @@
 Validate → resolve consent → transform → minimize → route → deliver.  
 Fail closed by default. Pseudonymize before egress. No vendor lock-in.
 
-[![CI](../PyTagShield/actions/workflows/ci.yml/badge.svg)](../PyTagShield/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/pytagshield.svg)](https://pypi.org/project/pytagshield/)
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://pypi.org/project/pytagshield/)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
+<!-- badges:start -->
+[![PyPI Version](https://img.shields.io/pypi/v/pytagshield?logo=pypi&logoColor=white)](https://pypi.org/project/pytagshield/)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/pytagshield?label=downloads%2Fmonth&logo=pypi&logoColor=white)](https://pypistats.org/packages/pytagshield)
+[![Python Versions](https://img.shields.io/pypi/pyversions/pytagshield?logo=python&logoColor=white)](https://pypi.org/project/pytagshield/)
+[![License](https://img.shields.io/github/license/Mullassery/PyTagShield)](https://github.com/Mullassery/PyTagShield/blob/main/LICENSE)
+
+[![CI](https://github.com/Mullassery/PyTagShield/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mullassery/PyTagShield/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](https://www.rust-lang.org/)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)](#status-and-roadmap)
+
+[![GitHub Stars](https://img.shields.io/github/stars/Mullassery/PyTagShield?style=social)](https://github.com/Mullassery/PyTagShield/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/Mullassery/PyTagShield?style=social)](https://github.com/Mullassery/PyTagShield/forks)
+[![Last Commit](https://img.shields.io/github/last-commit/Mullassery/PyTagShield)](https://github.com/Mullassery/PyTagShield/commits/main)
+[![Open Issues](https://img.shields.io/github/issues/Mullassery/PyTagShield)](https://github.com/Mullassery/PyTagShield/issues)
+<!-- badges:end -->
 
 [Quick start](#quick-start) · [Configuration](#configuration) · [Destinations](#destinations) · [Privacy model](#privacy-model) · [Python API](#python-api) · [Contributing](#contributing)
 
@@ -25,8 +34,8 @@ Fail closed by default. Pseudonymize before egress. No vendor lock-in.
 ---
 
 > **Status: alpha.** The Rust core and Python bindings are implemented and
-> tested (113 tests in the workspace). PyPI wheels currently target CPython
-> 3.10+ on macOS arm64; other platforms build from source. The HTTP server is
+> tested (144 Rust tests). Wheels for CPython 3.10+ are built for Linux, macOS
+> and Windows; other platforms build from source. The HTTP server is
 > runnable: it loads validated YAML, starts bounded delivery workers, and shuts
 > down gracefully on SIGINT/SIGTERM.
 
@@ -71,9 +80,15 @@ pip install pytagshield
 uv add pytagshield
 ```
 
-Current release: **0.6.0**. Requires CPython 3.10+. The published wheel is
-cp310-abi3 (macOS arm64 today); other platforms install from source with
-Rust 1.75+ (see [Development](#development)).
+Current release: **0.7.0**. Requires CPython 3.10+. It has cp310-abi3 wheels for
+Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64), attached to the
+[GitHub release](https://github.com/Mullassery/PyTagShield/releases). Where pip
+finds no wheel, it builds from source with Rust 1.75+ (see
+[Development](#development)).
+
+**Coming from 0.6:** a `Purchase` now goes to Meta under its order number. If your
+browser pixel sends PyTagShield's event id as `eventID`, see
+[Event ids and correlation](#event-ids-and-correlation) first.
 
 ```python
 import pytagshield
@@ -329,6 +344,20 @@ response, the webhook envelope and as PyCustomerHub's `messageId`, so one logica
 event dedupes on every hop. An `x-correlation-id` request header is carried in
 `context.correlation_id` and forwarded as a header to PyCustomerHub.
 
+**Purchases at Meta** are the exception. Meta counts events with the same name and
+`event_id` once, so PyTagShield sends the order number as `event_id` of a
+`Purchase`. A server or [PyCustomerHub](https://github.com/Mullassery/PyCustomerHub)
+that reports the order too sends the same one. It is taken from `order_id`,
+`orderId`, `transaction_id` or `transactionId`; without one, the event's id is
+used. Give the browser pixel the order number as well:
+
+```js
+fbq("track", "Purchase", { value: 90, currency: "EUR" }, { eventID: "1001" });
+```
+
+If your pixel already sends the event's id as `eventID`, change it, or set
+`purchase_event_id: event` under `meta`. Otherwise Meta counts those purchases twice.
+
 ## Auditing server-side GTM
 
 PyTagShield reads a server-side GTM container export (Admin > Export Container) and
@@ -488,10 +517,25 @@ cd PyTagShield && pytest tests/
 - [x] Wire the HTTP server binary
 - [x] Canonical `consent.v1` enforcement with vendor checks and delivery-time re-check
 - [ ] Publish container images
-- [ ] Publish Linux and Windows wheels
+- [x] Build Linux and Windows wheels
 - [ ] Pluggable persistent consent store (Redis/Postgres)
 - [ ] Additional destinations and configurable schemas
 - [ ] Benchmarks and a documented performance envelope
+
+## What is tested
+
+**Well**: automated tests run the real code, including failures, against the real database or service it needs. **Partly**: only some paths are tested, or a local stand-in replaces the outside service. **No**: no automated test runs it. Try anything not marked **Well** with your own setup before you rely on it.
+
+| Area | Tested | How | Not tested |
+|---|---|---|---|
+| Consent, per purpose and vendor | **Well** | 139 tests in the core, and PyConsent's shared examples | A restart: consent is kept in memory. With `legacy` consent, a withdrawal is forgotten and the event's own consent counts again |
+| Removing personal data, scrambling ids | **Well** | Unit tests | Finding personal data under field names it does not know |
+| Erasure from PyDSR | **Well** | The real PyDSR list, at collection and before each attempt | What a destination already received |
+| Server and webhook delivery | **Partly** | The real server with PyOutreach and PyCustomerHub; retries and full queues | Stopping it: events still waiting are lost, also on a normal stop. The same `event_id` sent twice is delivered twice |
+| GA4, Meta, PostHog, server-side GTM | **Partly** | The shape of each request, and the order number that Meta recognizes a purchase by | The real services |
+| Python package | **Partly** | Its own tests on macOS and Linux; each release's wheels are installed and imported on Linux, macOS and Windows | Its tests on Windows |
+
+Last checked: 2026-12-27.
 
 ## Contributing
 

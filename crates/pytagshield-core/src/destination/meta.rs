@@ -1,7 +1,7 @@
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::config::MetaSettings;
+use crate::config::{MetaSettings, PurchaseEventId};
 use crate::destination::{absolute_base, HttpRequestPlan};
 use crate::event::Event;
 
@@ -94,7 +94,7 @@ pub fn events(settings: &MetaSettings, event: &Event, include_ip: bool) -> HttpR
     let mut datum = json!({
         "event_name": event.name,
         "event_time": event.timestamp_millis / 1000,
-        "event_id": event.id,
+        "event_id": event_id(settings, event),
         "action_source": "website",
         "user_data": Value::Object(user_data),
     });
@@ -122,6 +122,37 @@ pub fn events(settings: &MetaSettings, event: &Event, include_ip: bool) -> HttpR
         headers: vec![("content-type".to_owned(), "application/json".to_owned())],
         body,
     }
+}
+
+/// Property names of an order number, by priority. PyCustomerHub reads the same
+/// ones in the same way (`pch_core::order_id`): keep the two alike.
+const ORDER_ID_KEYS: [&str; 4] = ["order_id", "orderId", "transaction_id", "transactionId"];
+
+/// Only for a purchase: an order can have several refunds, and those are not
+/// one event.
+fn event_id(settings: &MetaSettings, event: &Event) -> String {
+    let by_order = settings.purchase_event_id == PurchaseEventId::Order
+        && event.name.eq_ignore_ascii_case("purchase");
+    by_order
+        .then(|| order_id(event))
+        .flatten()
+        .unwrap_or_else(|| event.id.clone())
+}
+
+/// `7`, `7.0` and `" 7 "` are the same order. Letters are left as they are.
+fn order_id(event: &Event) -> Option<String> {
+    ORDER_ID_KEYS
+        .iter()
+        .find_map(|key| match event.properties.get(*key)? {
+            Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            Value::Number(n) => Some(match n.as_f64() {
+                Some(f) if n.is_f64() && f.fract() == 0.0 && f.abs() < 9e15 => {
+                    (f as i64).to_string()
+                }
+                _ => n.to_string(),
+            }),
+            _ => None,
+        })
 }
 
 /// SHA-256 hex digest of the trimmed, lowercased input, as Meta requires for
@@ -178,6 +209,7 @@ mod tests {
             host: "https://graph.facebook.com".into(),
             api_version: "v21.0".into(),
             test_event_code: None,
+            purchase_event_id: PurchaseEventId::default(),
         }
     }
 
@@ -197,6 +229,48 @@ mod tests {
         assert_eq!(plan.body["data"][0]["custom_data"]["currency"], "USD");
         assert_eq!(plan.body["data"][0]["custom_data"]["value"], 42);
         assert!(plan.body["test_event_code"].is_null());
+    }
+
+    #[test]
+    fn a_purchase_is_known_by_its_order_number() {
+        let sent = |settings: &MetaSettings, e: &Event| {
+            events(settings, e, false).body["data"][0]["event_id"].clone()
+        };
+        for props in [
+            json!({"order_id": "7"}),
+            json!({"order_id": " 7\n"}),
+            json!({"orderId": 7}),
+            json!({"transaction_id": 7.0}),
+            json!({"order_id": "", "transactionId": "7"}),
+        ] {
+            let mut e = event(props.clone());
+            assert_eq!(sent(&settings(), &e), "7", "{props}");
+            e.name = "purchase".into();
+            assert_eq!(sent(&settings(), &e), "7");
+            // Two refunds of an order are two events.
+            e.name = "Refund".into();
+            assert_eq!(sent(&settings(), &e), e.id);
+        }
+        assert_eq!(sent(&settings(), &event(json!({"order_id": "A7"}))), "A7");
+        for props in [
+            json!({}),
+            json!({"order_id": " "}),
+            json!({"order_id": null}),
+            json!({"order_id": ["7"]}),
+        ] {
+            let e = event(props);
+            assert_eq!(sent(&settings(), &e), e.id);
+        }
+
+        let own: MetaSettings = serde_json::from_value(json!({
+            "pixel_id": "1", "access_token": "t", "purchase_event_id": "event"
+        }))
+        .unwrap();
+        let e = event(json!({"order_id": "7"}));
+        assert_eq!(sent(&own, &e), e.id);
+        let default: MetaSettings =
+            serde_json::from_value(json!({"pixel_id": "1", "access_token": "t"})).unwrap();
+        assert_eq!(sent(&default, &e), "7");
     }
 
     #[test]
