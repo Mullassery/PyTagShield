@@ -148,6 +148,15 @@ impl PyConfig {
             .map_err(|e| Python::attach(|py| map_error(py, e)))
     }
 
+    /// PyTagShield's own destinations as a `pytagshield.destinations.v1`
+    /// manifest (tag ids and routed events; no credentials or URLs).
+    fn destinations_manifest(&self, py: Python<'_>) -> Py<PyAny> {
+        let v = pytagshield_core::overlap::manifest(
+            pytagshield_core::overlap::server_destinations(&self.inner),
+        );
+        value_to_py(py, &v).unbind()
+    }
+
     /// Purposes understood by this configuration.
     #[getter]
     fn purposes(&self) -> Vec<String> {
@@ -338,11 +347,71 @@ impl PyPipeline {
     }
 }
 
+/// The `pytagshield.destinations.v1` manifest for the server-side tagging
+/// to audit: a `Config` (PyTagShield's destinations) and/or `sgtm`, a
+/// server-side GTM container export (dict). Raises `ValueError` for a
+/// document that is not a server container export.
+#[pyfunction]
+#[pyo3(signature = (config = None, sgtm = None))]
+fn server_manifest(
+    py: Python<'_>,
+    config: Option<PyRef<'_, PyConfig>>,
+    sgtm: Option<Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let mut destinations = Vec::new();
+    if let Some(config) = &config {
+        destinations.extend(pytagshield_core::overlap::server_destinations(
+            &config.inner,
+        ));
+    }
+    if let Some(sgtm) = &sgtm {
+        let export = py_to_value(sgtm)?;
+        destinations
+            .extend(pytagshield_core::sgtm::server_tags(&export).map_err(PyValueError::new_err)?);
+    }
+    if config.is_none() && sgtm.is_none() {
+        return Err(PyValueError::new_err("give config and/or sgtm"));
+    }
+    Ok(value_to_py(py, &pytagshield_core::overlap::manifest(destinations)).unbind())
+}
+
+/// Checks a `pytagshield.destinations.v1` manifest against a
+/// `pytagmanager.client_tags.v1` document; the same rules PyTagManager
+/// applies. Raises `ValueError` for malformed documents.
+#[pyfunction]
+fn check_overlap(
+    py: Python<'_>,
+    manifest: Bound<'_, PyAny>,
+    client_tags: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let findings = pytagshield_core::overlap::check_documents(
+        &py_to_value(&manifest)?,
+        &py_to_value(&client_tags)?,
+    )
+    .map_err(PyValueError::new_err)?;
+    let v = serde_json::to_value(findings).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(value_to_py(py, &v).unbind())
+}
+
+/// Lints a server-side GTM container export (dict): duplicate tags, tags
+/// without triggers, missing consent checks, unused triggers and variables.
+/// Raises `ValueError` for a document that is not a server container.
+#[pyfunction]
+fn sgtm_lint(py: Python<'_>, sgtm: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let findings =
+        pytagshield_core::sgtm_lint::lint(&py_to_value(&sgtm)?).map_err(PyValueError::new_err)?;
+    let v = serde_json::to_value(findings).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(value_to_py(py, &v).unbind())
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<PyConfig>()?;
     m.add_class::<PyPipeline>()?;
+    m.add_function(wrap_pyfunction!(server_manifest, m)?)?;
+    m.add_function(wrap_pyfunction!(check_overlap, m)?)?;
+    m.add_function(wrap_pyfunction!(sgtm_lint, m)?)?;
     let py = m.py();
     m.add("ValidationError", py.get_type::<ValidationError>())?;
     m.add("ConfigError", py.get_type::<ConfigError>())?;

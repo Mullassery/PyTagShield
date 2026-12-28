@@ -19,8 +19,11 @@ pub mod error;
 pub mod event;
 pub mod metrics;
 pub mod minimize;
+pub mod overlap;
 pub mod pipeline;
 pub mod route;
+pub mod sgtm;
+pub mod sgtm_lint;
 pub mod transform;
 
 pub use attribution::AttributionReport;

@@ -37,6 +37,11 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "maturin>=1.5,<2.0"]
+# Site lookups for the server-side GTM audit (pytagshield.web): MudFish crawls
+# and keeps audit history, QuillSift reads the privacy policy. Needs the
+# MudFish release with snapshot stores and the QuillSift release with
+# extract_changed.
+web = ["mudfish>=0.6", "quillsift>=0.5"]
 
 [project.urls]
 Homepage = "https://github.com/Mullassery/PyTagShield"
