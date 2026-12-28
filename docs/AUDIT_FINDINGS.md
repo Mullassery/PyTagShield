@@ -28,15 +28,15 @@ delivery to PostHog, GA4, Meta CAPI, sGTM, webhooks, or a local log.
 
 ## Verified gaps and user-facing risks
 
-- **Unauthenticated read endpoints:** `GET /api/v1/consent/{distinct_id}` and
-  `GET /api/v1/deliveries` sit outside the token middleware. When the server is
-  reachable, consent decisions and recent event/delivery metadata are exposed
-  even with an ingest token configured.
+- **Unauthenticated read endpoints (fixed):** `GET /api/v1/consent/{distinct_id}`,
+  `GET /api/v1/deliveries` and `/metrics` used to sit outside the token
+  middleware. They now need the token when one is configured, and a
+  non-loopback `server.listen` is refused without one.
 - **Unconditional proxy-header trust:** `X-Forwarded-For`/`X-Real-IP` are read
   from any peer. With `forward_ip: true`, a direct client can spoof the
   forwarded IP.
-- **Optional ingest auth:** `ingest.token` defaults to `None`; safe only on
-  loopback.
+- **Optional ingest auth:** `ingest.token` defaults to `None`; config
+  validation now allows that only on a loopback address.
 - **In-memory delivery queue:** accepted events in the queue are lost on
   crash/restart. There is no durable queue or dead-letter store.
 - **No destination allowlist or built-in TLS listener:** requires a trusted
