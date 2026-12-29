@@ -117,6 +117,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/consent/records",
             post(handlers::put_consent_record),
         )
+        .route("/api/v1/erasure/check", post(handlers::check_erasure))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             handlers::require_token,
@@ -165,6 +166,53 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["status"], "ok");
         assert_eq!(value["destinations_enabled"], 0);
+    }
+
+    #[tokio::test]
+    async fn erasure_check_says_whether_the_list_is_loaded() {
+        const KEY: &str = "0123456789abcdef-test-key";
+        std::env::set_var("PTS_TEST_CHECK_KEY", KEY);
+        let path = std::env::temp_dir().join(format!("pts-check-{}.json", std::process::id()));
+        std::fs::write(&path, "[]").unwrap();
+        let app = build_router(build_state(config(&format!(
+            "erasure:\n  registry: {}\n  key_env: PTS_TEST_CHECK_KEY\n  reload_secs: 3600\n  identifiers: {{subject_id: distinct_id}}\n",
+            path.display()
+        ))));
+        let print = pytagshield_core::erasure::fingerprint(KEY.as_bytes(), "subject_id", "u1");
+        let ask = serde_json::json!({ "fingerprints": [print] }).to_string();
+        let event = r#"{"event":"page_view","distinct_id":"u1"}"#;
+
+        let (status, body) = post(&app, "/api/v1/erasure/check", ask.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({"loaded": false, "missing": 1, "identifiers": ["subject_id"]})
+        );
+        let (_, body) = post(&app, "/api/v1/event", event.into()).await;
+        assert_ne!(body["status"], "suppressed");
+
+        std::fs::write(&path, format!("[{{\"fingerprint\": \"{print}\"}}]")).unwrap();
+        let (_, body) = post(&app, "/api/v1/erasure/check", ask).await;
+        assert_eq!(body["loaded"], true);
+        let (_, body) = post(&app, "/api/v1/event", event.into()).await;
+        assert_eq!(body["status"], "suppressed");
+
+        for bad in [r#"{"fingerprints":[]}"#, r#"{"fingerprints":"x"}"#, "{}"] {
+            let (status, _) = post(&app, "/api/v1/erasure/check", bad.into()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn erasure_check_needs_the_token_and_a_configured_list() {
+        let ask = r#"{"fingerprints":["00"]}"#;
+        let app = build_router(build_state(config("")));
+        let (status, _) = post(&app, "/api/v1/erasure/check", ask.into()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let app = build_router(build_state(config("ingest:\n  token: \"secret\"\n")));
+        let (status, _) = post(&app, "/api/v1/erasure/check", ask.into()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

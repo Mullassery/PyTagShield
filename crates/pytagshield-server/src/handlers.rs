@@ -401,6 +401,42 @@ pub async fn put_consent_record(
     }
 }
 
+#[derive(Deserialize)]
+struct ErasureCheckBody {
+    fingerprints: Vec<String>,
+}
+
+/// Far more than one person has identifiers.
+const MAX_CHECKED_FINGERPRINTS: usize = 1000;
+
+/// `POST /api/v1/erasure/check` — whether this server drops the events of a
+/// person PyDSR erased. Reads the list again first if its file changed, so
+/// `loaded: true` holds for every event after this answer. Fingerprints are
+/// keyed, so only a holder of the erasure key can ask about a person.
+pub async fn check_erasure(
+    State(state): State<Arc<AppState>>,
+    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, AppError> {
+    let raw = parse_json(body)?;
+    let Some(gate) = state.pipeline.erasure() else {
+        return Err(AppError::NotFound("no erasure list is configured".into()));
+    };
+    let body: ErasureCheckBody = serde_json::from_value(raw)
+        .map_err(|e| AppError::BadRequest(format!("invalid erasure check: {e}")))?;
+    if body.fingerprints.is_empty() || body.fingerprints.len() > MAX_CHECKED_FINGERPRINTS {
+        return Err(AppError::BadRequest(format!(
+            "'fingerprints' must have 1..={MAX_CHECKED_FINGERPRINTS} entries"
+        )));
+    }
+    let missing = gate.missing(&body.fingerprints);
+    Ok(Json(json!({
+        "loaded": missing == 0,
+        "missing": missing,
+        "identifiers": gate.kinds().collect::<Vec<_>>(),
+    }))
+    .into_response())
+}
+
 /// `GET /api/v1/consent/{distinct_id}` — read stored consent.
 pub async fn get_consent(
     State(state): State<Arc<AppState>>,

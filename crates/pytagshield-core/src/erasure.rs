@@ -73,7 +73,7 @@ pub fn load_registry(path: &Path) -> Result<HashSet<String>, String> {
 
 struct Loaded {
     fingerprints: HashSet<String>,
-    modified: Option<SystemTime>,
+    modified: Option<Version>,
     checked: Instant,
 }
 
@@ -95,8 +95,12 @@ impl std::fmt::Debug for ErasureGate {
     }
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+/// Modification time and size: on a coarse clock, two exports can share a time.
+type Version = (SystemTime, u64);
+
+fn modified(path: &Path) -> Option<Version> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 impl ErasureGate {
@@ -179,7 +183,7 @@ impl ErasureGate {
         if prints.is_empty() {
             return false;
         }
-        self.refresh();
+        self.refresh(self.reload_every);
         let state = match self.state.read() {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
@@ -187,14 +191,34 @@ impl ErasureGate {
         prints.iter().any(|p| state.fingerprints.contains(p))
     }
 
-    fn refresh(&self) {
+    /// How many of these fingerprints are not on the loaded list, after
+    /// reading the file again if it changed. Zero means that events of the
+    /// person are dropped from now on.
+    pub fn missing(&self, prints: &[String]) -> usize {
+        self.refresh(Duration::ZERO);
+        let state = match self.state.read() {
+            Ok(s) => s,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        prints
+            .iter()
+            .filter(|p| !state.fingerprints.contains(&p.to_lowercase()))
+            .count()
+    }
+
+    /// The kinds of identifier looked for in events, e.g. `email`.
+    pub fn kinds(&self) -> impl Iterator<Item = &str> {
+        self.identifiers.keys().map(String::as_str)
+    }
+
+    fn refresh(&self, max_age: Duration) {
         let Some(path) = &self.registry else { return };
         {
             let state = match self.state.read() {
                 Ok(s) => s,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            if state.checked.elapsed() < self.reload_every {
+            if state.checked.elapsed() < max_age {
                 return;
             }
         }
@@ -202,7 +226,7 @@ impl ErasureGate {
             Ok(s) => s,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if state.checked.elapsed() < self.reload_every {
+        if state.checked.elapsed() < max_age {
             return;
         }
         state.checked = Instant::now();
@@ -289,6 +313,26 @@ mod tests {
         file.set_modified(later + Duration::from_secs(2)).unwrap();
         assert!(g.any_erased(&prints));
         std::fs::write(&path, "[]").unwrap();
+    }
+
+    #[test]
+    fn confirming_reads_a_changed_list_at_once() {
+        let dir = std::env::temp_dir().join(format!("pts-confirm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("erased.json");
+        std::fs::write(&path, "[]").unwrap();
+        let mut g = gate(&[]);
+        g.registry = Some(path.clone());
+        g.reload_every = Duration::from_secs(3600);
+        let asked = [PYDSR_ADA.to_string(), "00".to_string()];
+        assert_eq!(g.missing(&asked), 2);
+        std::fs::write(&path, format!("[\"{PYDSR_ADA}\"]")).unwrap();
+        assert_eq!(g.missing(&asked), 1);
+        // What was confirmed is what the gate uses, without waiting an hour.
+        assert!(g.any_erased(&asked[..1]));
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(g.missing(&asked[..1]), 0, "the last good list stays");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
