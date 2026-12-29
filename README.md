@@ -74,7 +74,7 @@ pip install pytagshield
 uv add pytagshield
 ```
 
-Current release: **0.7.0**. Requires CPython 3.10+. It has cp310-abi3 wheels for
+Current release: **0.8.0**. Requires CPython 3.10+. It has cp310-abi3 wheels for
 Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64), attached to the
 [GitHub release](https://github.com/Mullassery/PyTagShield/releases). Where pip
 finds no wheel, it builds from source with Rust 1.75+ (see
